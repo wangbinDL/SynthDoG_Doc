@@ -14,7 +14,7 @@ from pathlib import Path
 D = Path("/data/synthdog-doc")
 PAGES = [("p2.html", "第二阶段总览"), ("languages.html", "语言扩展"), ("datapool.html", "数据池"),
          ("train.html", "训练数据"), ("benchmark.html", "模型评测"), ("evalset.html", "真实评测集"),
-         ("production.html", "批量生产")]
+         ("production.html", "批量生产"), ("layout.html", "布局框")]
 TYPE_ZH = {"ppt": "PPT", "exam": "试卷", "paper_single": "单栏论文", "paper_double": "双栏论文", "newspaper": "报纸",
            "magazine": "杂志", "book": "书籍", "textbook": "教材", "report": "研报"}
 
