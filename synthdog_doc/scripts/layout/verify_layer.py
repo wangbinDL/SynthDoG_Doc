@@ -83,7 +83,8 @@ def main():
                 n_mineru += 1
                 for b in json.loads(r["mineru_layout"]):
                     mtypes[b["type"]] += 1
-                agree[r["lang"]].append(r["mineru_agree_f1"])
+                if r["mineru_agree_f1"] is not None:          # None when MinerU returned no block for the page
+                    agree[r["lang"]].append(r["mineru_agree_f1"])
             if rng.random() < 200 / 200000:
                 sample.append({"name": r["name"], "blocks": blocks, "mineru": json.loads(r["mineru_layout"] or "[]")})
     missing = sorted(set(src_names) - set(layer_names))

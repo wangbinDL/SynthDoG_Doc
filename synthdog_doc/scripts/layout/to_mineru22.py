@@ -61,7 +61,7 @@ TEXTY = {"text", "title", "ref_text", "page_footnote", "header", "footer", "page
          "image_footnote", "table_caption", "table_footnote", "aside_text", "code", "code_caption", "_eqnum"}
 
 
-def convert(odb, mineru_blocks=None, *, merge_eqnum=True, use_lists=True, pad_lh=0.0, pad_info=0.1):
+def convert(odb, mineru_blocks=None, *, merge_eqnum=True, use_lists=True, pad_lh=0.0, pad_info=0.1, stats=None):
     """odb: synthetic OmniDocBench page dict; mineru_blocks: list of {type, bbox[0..1]} or None (mode A)."""
     W, H = odb["page_info"]["width"], odb["page_info"]["height"]
     dets = sorted(odb["layout_dets"], key=lambda d: d.get("order", 0))
@@ -194,6 +194,15 @@ def convert(odb, mineru_blocks=None, *, merge_eqnum=True, use_lists=True, pad_lh
                                   "merged": [g["k"] for g in mem]})
             gt.extend(extra)
     gt.sort(key=lambda g: g["k"])
+    # blocks pushed entirely off the image by the photo-branch perspective warp are invisible: drop them
+    keep = []
+    for g in gt:
+        x1, y1, x2, y2 = r3(g["box"])
+        if round(x2 * 1000) > round(x1 * 1000) and round(y2 * 1000) > round(y1 * 1000):
+            keep.append(g)
+    if stats is not None:
+        stats["dropped_offpage"] = len(gt) - len(keep)
+    gt = keep
     out = []
     for i, g in enumerate(gt):
         assert g["type"] in VOCAB, g

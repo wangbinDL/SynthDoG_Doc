@@ -246,7 +246,20 @@ MinerU 原始框附逐页一致率与 <code>mineru_degraded</code> 标记，明�
                  ["有 MinerU 原始框的页", f'{ver["mineru_present"]:,}（{pct(ver["mineru_present_rate"], 2)}）'],
                  ["tag 序列长度（字符，中位 / P99 / 最大）", " / ".join(f"{v:,}" for v in ver["tagseq_chars_p50_p99_max"])],
                  ["验收", "通过" if ver["status"] == "PASS" else "未通过"]]
+        bs = ver["block_source"]
+        vrows.append(["块来源", f'真值直接映射 {bs.get("gt", 0):,} / 取 MinerU 命名 {bs.get("gt+mineru_type", 0):,} / '
+                               f'list 容器 {bs.get("gt_union+mineru_list", 0):,}'])
+        off = load(res / "offpage_pages.json")
+        if off:
+            t = off["totals"]
+            vrows.append(["被翻拍透视推出画面的真值块", f'整块出画面 {t["blocks_dropped"]} 块（已丢弃）；部分出画面 {t["blocks_partly"]} 块 / '
+                                             f'{t["pages_partly"]} 页（保留，Markdown 里这些文字图中只看得到一部分）'])
         vtab = table(["检查", "结果"], vrows)
+        ag = ver["mineru_agree_f1_by_lang"]
+        dg = ver["mineru_degraded_pages_by_lang"]
+        lang_rows = [[e(k), fmt(v, 3), f"{dg.get(k, 0):,}"] for k, v in sorted(ag.items(), key=lambda kv: kv[1])]
+        vtab += ("<h3>MinerU 原始框与 D 的逐页一致率（按语种，升序）</h3>" +
+                 table(["语种", "平均类别感知 F1@0.5", "mineru_degraded 页数（一致率 < 0.7）"], lang_rows, num_cols=(1, 2)))
         tc = ver["type_counts"]
         tdist = "、".join(f"{k} {v:,}" for k, v in list(tc.items())[:12])
     else:

@@ -31,7 +31,9 @@ SCHEMA = pa.schema([
     ("layout_blocks", pa.string()), ("layout_tagseq", pa.string()),
     ("mineru_layout", pa.string()), ("mineru_status", pa.string()),
     ("n_blocks", pa.int32()), ("n_from_mineru_type", pa.int32()), ("n_list", pa.int32()),
-    ("mineru_agree_f1", pa.float32()), ("mineru_degraded", pa.bool_()), ("image_sha256", pa.string()),
+    ("mineru_agree_f1", pa.float32()), ("mineru_degraded", pa.bool_()), ("n_dropped_offpage", pa.int32()),
+    ("n_partly_offpage", pa.int32()),
+    ("image_sha256", pa.string()),
     ("src_shard", pa.string()), ("version", pa.string()),
 ])
 
@@ -67,6 +69,18 @@ def f1_agree(a, b):
     return 2 * tp / (len(a) + len(b))
 
 
+def partly_offpage(odb):
+    """ODB blocks with more than 10 % of their box outside the image (text partly cut off by the photo warp)."""
+    W, H = odb["page_info"]["width"], odb["page_info"]["height"]
+    n = 0
+    for d in odb["layout_dets"]:
+        x1, y1, x2, y2 = T.poly_box(d["poly"])
+        area = max(x2 - x1, 1e-9) * max(y2 - y1, 1e-9)
+        ix = max(0.0, min(x2, W) - max(x1, 0.0)) * max(0.0, min(y2, H) - max(y1, 0.0))
+        n += ix < 0.9 * area
+    return n
+
+
 def one_shard(args):
     sp, mineru_root, out_root, pad = args
     p = Path(sp)
@@ -89,7 +103,8 @@ def one_shard(args):
         if mblocks is None:
             miss += 1
         odb = json.loads(rec["odb"])
-        blocks = T.convert(odb, mblocks, pad_lh=pad)
+        st = {}
+        blocks = T.convert(odb, mblocks, pad_lh=pad, stats=st)
         agree = round(f1_agree(blocks, mblocks), 4) if mblocks else None
         rows.append({
             "name": rec["name"], "lang": rec["lang"], "doc_type": rec["doc_type"], "branch": rec["branch"],
@@ -103,6 +118,8 @@ def one_shard(args):
             # MinerU's own prediction disagrees strongly with the exact boxes (RTL line splitting, inline-math lines
             # read as equations ...): do not train on mineru_layout for such pages
             "mineru_degraded": None if agree is None else agree < 0.7,
+            "n_dropped_offpage": st.get("dropped_offpage", 0),
+            "n_partly_offpage": partly_offpage(odb),
             "image_sha256": hashlib.sha256(rec["image"]).hexdigest(), "src_shard": sp,
             "version": VERSION,
         })
@@ -110,7 +127,8 @@ def one_shard(args):
     tmp = op.with_suffix(".parquet.tmp")
     pq.write_table(pa.Table.from_pylist(rows, schema=SCHEMA), tmp, compression="zstd")
     os.replace(tmp, op)
-    return {"shard": sp, "rows": len(rows), "mineru_missing": miss}
+    return {"shard": sp, "rows": len(rows), "mineru_missing": miss,
+            "dropped_offpage": sum(r["n_dropped_offpage"] for r in rows)}
 
 
 def main():
@@ -123,7 +141,7 @@ def main():
     a = ap.parse_args()
     shards = [x.strip() for x in open(a.shards, encoding="utf-8") if x.strip()]
     t0 = time.time()
-    tot = {"rows": 0, "mineru_missing": 0, "skipped": 0, "shards": 0}
+    tot = {"rows": 0, "mineru_missing": 0, "skipped": 0, "shards": 0, "dropped_offpage": 0}
     with ProcessPoolExecutor(a.procs) as ex:
         for i, r in enumerate(ex.map(one_shard, [(s, a.mineru_root, a.out_root, a.pad_lh) for s in shards],
                                      chunksize=4), 1):
@@ -131,6 +149,7 @@ def main():
             tot["skipped"] += int(bool(r.get("skipped")))
             tot["rows"] += r.get("rows", 0)
             tot["mineru_missing"] += r.get("mineru_missing", 0)
+            tot["dropped_offpage"] += r.get("dropped_offpage", 0)
             if i % 500 == 0:
                 print(f"  {i}/{len(shards)} {tot} {time.time() - t0:.0f}s", flush=True)
     print("LAYER_DONE", json.dumps(tot), f"{time.time() - t0:.0f}s", flush=True)
