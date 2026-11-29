@@ -41,6 +41,15 @@ from synthdog_doc import llm  # noqa: E402
 from synthdog_doc.langs import LANGS  # noqa: E402
 
 PROMPT_VER = "v2.2-20261129"
+# exams of the 2M scale-up (v2.3): grounded in the seed, less common syllabus points, no stock textbook problems -- in the
+# rehearsal 6.2 % of the question paragraphs of wave 2 repeated wave 1 (4.6 % reworded stock problems, 1.6 % verbatim)
+EXAM_STYLE = "v2.3"
+EXAM_THEMES = ["a local industry or workplace", "a sports club or tournament", "market prices and household budgets",
+               "weather and climate records", "a school or community event", "public transport timetables",
+               "cooking and recipes", "a festival or holiday", "a historical site or museum", "a public health campaign",
+               "an environmental survey", "agriculture and fisheries", "a construction or engineering project",
+               "music, film or literature", "a small business", "travel and tourism", "a science fair experiment",
+               "local government and elections", "a library or archive", "energy use at home"]
 SOL = "pool:sol"
 DEEPSEEK = "pool:deepseek"
 # paper effort "low" (2026-11-30, 200 papers x 3 efforts, blind pairs judged by Opus / Astra / Gemini: low not worse than
@@ -209,7 +218,18 @@ def topic_and_params(kind, rng):
                 "mathnote": "Use LaTeX $...$ for all formulas; include calculation questions." if mathy else ""}
         struct = (f"{p['questions']} questions in {p['sections']} sections; question mix: {p['emphasis']}; a {ek} for "
                   f"{level}")
-        return fill, {"subject": subj, "level": level, "exam_kind": ek}, p, struct
+        if EXAM_STYLE == "v2.3":
+            themes = rng.sample(EXAM_THEMES, 3)
+            p["themes"] = themes
+            struct += (f". Originality rules: build at least half of the questions on the specific content of the topic "
+                       f"seed (its facts, places, people's roles, quantities and situations: passages paraphrase it, "
+                       f"calculations use quantities from it); pick 3-5 less common syllabus points of {subj} at this "
+                       f"level rather than the most common chapters; set the other questions in concrete situations "
+                       f"about {', '.join(themes)}; never use stock textbook problems or their standard wording (a car or "
+                       f"trolley accelerating from rest, two independent events A and B, which part of a plant takes in "
+                       f"water, a ladder against a wall, a train leaving a station) -- every question has its own "
+                       f"situation, names and numbers")
+        return fill, {"subject": subj, "level": level, "exam_kind": ek, "style": EXAM_STYLE}, p, struct
     if kind == "ppt":
         ctx, dom = rng.choice(PPT_CONTEXTS), rng.choice(PPT_DOMAINS)
         p = {"slides": rng.randint(8, 13), "style": rng.choice(["chart- and table-heavy", "text-heavy", "mixed",
@@ -459,6 +479,7 @@ def work(out, lang, kind, idx, prompt, prov, key):
 
 
 def main():
+    global EXAM_STYLE
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", required=True)
     ap.add_argument("--langs", required=True)
@@ -471,12 +492,14 @@ def main():
     ap.add_argument("--ds-cap", type=int, default=64, help="requests in flight on the DeepSeek route in this process")
     ap.add_argument("--paper-model", default=None, help="override the paper model (e.g. the Sol id while DeepSeek is down)")
     ap.add_argument("--paper-effort", default=None, help="paper reasoning effort: default / low (the default) / none")
+    ap.add_argument("--exam-style", default=EXAM_STYLE, help="v2.3 (originality rules) or legacy (the pilot's exams)")
     ap.add_argument("--dry", action="store_true", help="print one prompt per kind and exit")
     a = ap.parse_args()
     if a.paper_model:
         MODEL["paper"] = (a.paper_model, "low" if "sol" in a.paper_model else None)
         CONC.setdefault(a.paper_model, 16)
         _sems.setdefault(a.paper_model, threading.Semaphore(CONC[a.paper_model]))
+    EXAM_STYLE = a.exam_style
     if a.paper_effort:
         MODEL["paper"] = (MODEL["paper"][0], None if a.paper_effort == "default" else a.paper_effort)
     for m, r in RPS.items():
