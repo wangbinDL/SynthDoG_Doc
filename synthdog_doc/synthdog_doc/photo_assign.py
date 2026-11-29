@@ -12,6 +12,7 @@ import json
 import random
 import re
 import threading
+from functools import lru_cache
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
@@ -61,7 +62,10 @@ LENIENT = ("Note: newspapers routinely illustrate stories with generic FILE phot
 _lock = threading.Lock()
 
 
-def candidates(topic, rng, n=16, script=None):
+@lru_cache(maxsize=None)
+def _cand_index(script):
+    """Usable photos by topic, built once per process (per-call filtering of the whole pool was O(pool) work under the
+    GIL: with the 46k-photo 2M pool, photo assignment crawled at ~2 items / s)."""
     rows = [r for r in pool("photo") + pool("photo_gray") if r.get("ok") is not False and r.get("subject")
             and not NONPHOTO.search(r["subject"])]
     if script:
@@ -69,13 +73,31 @@ def candidates(topic, rng, n=16, script=None):
         ok = _SCRIPT_OK.get(script, ("latin",))
         rows = [r for r in rows if not r.get("overlay") and r.get("text") != "much"
                 and (r.get("text") in (None, "none") or r.get("text_script") in ok + ("none",))]
+    by = {}
+    for r in rows:
+        by.setdefault(r.get("topic"), []).append(r)
+    return by
+
+
+def _sample(lists, k, rng):
+    """k distinct rows drawn uniformly from the concatenation of lists (without building it)."""
+    total = sum(len(x) for x in lists)
+    out = []
+    for i in rng.sample(range(total), min(k, total)):
+        for x in lists:
+            if i < len(x):
+                out.append(x[i])
+                break
+            i -= len(x)
+    return out
+
+
+def candidates(topic, rng, n=16, script=None):
+    by = _cand_index(script)
     compat = TOPIC_COMPAT.get(topic, [topic]) if topic else []
-    pri = [r for r in rows if r.get("topic") in compat]
-    rng.shuffle(pri)
-    rest = [r for r in rows if r.get("topic") not in compat and r.get("topic") not in ("object", "other")]
-    rng.shuffle(rest)
-    out = pri[: int(n * 0.75)]
-    out += rest[: n - len(out)]
+    out = _sample([by[t] for t in dict.fromkeys(compat) if t in by], int(n * 0.75), rng)
+    rest = [v for t, v in sorted(by.items(), key=lambda kv: str(kv[0])) if t not in compat and t not in ("object", "other")]
+    out += _sample(rest, n - len(out), rng)
     rng.shuffle(out)
     return out
 
