@@ -9,6 +9,10 @@
   4. documents    : pages per document, first / middle / last page mix, pages that end a document early
 
   python3 verify_noreuse.py --root /mnt/.../noreuse_pilot/v1 --plan plan_v1.jsonl --out verify.json --procs 40
+  # several waves of one library at once (ledger and reuse across the waves): comma-separated roots / plans, and the
+  # waves' content roots so stories are compared by their news-pool id (story numbers are per wave)
+  python3 verify_noreuse.py --root <out>/w01,<out>/w02 --plan <c>/w01/_plan.jsonl,<c>/w02/_plan.jsonl \
+      --content <c>/w01,<c>/w02 --out verify.json
 """
 import argparse
 import collections
@@ -35,7 +39,8 @@ def fp(t):
     return hashlib.blake2b(t.encode("utf-8"), digest_size=8).hexdigest()
 
 
-def scan(path):
+def scan(args):
+    wave, path = args
     out = []
     for r in pq.read_table(path, columns=["name", "doc_type", "lang", "odb", "meta"]).to_pylist():
         odb, meta = json.loads(r["odb"]), json.loads(r["meta"])
@@ -48,7 +53,7 @@ def scan(path):
                 longs.append(fp(t))
             elif len(t) >= 12:
                 shorts.append(fp(t))
-        out.append({"name": r["name"], "type": r["doc_type"], "lang": r["lang"], "shard": Path(path).stem,
+        out.append({"name": r["name"], "type": r["doc_type"], "lang": r["lang"], "shard": wave + Path(path).stem,
                     "long": longs, "short": shorts, "stream": meta.get("stream") or {}})
     return out
 
@@ -59,9 +64,20 @@ def main():
     ap.add_argument("--plan", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--procs", type=int, default=32)
+    ap.add_argument("--content", default="", help="content roots of the waves (story ids -> news-pool ids)")
     a = ap.parse_args()
-    plan = {c["tag"]: c for c in (json.loads(x) for x in open(a.plan, encoding="utf-8") if x.strip())}
-    files = sorted(glob.glob(f"{a.root}/shards/*.parquet"))
+    roots, plans = a.root.split(","), a.plan.split(",")
+    tag = (lambda i: f"{i}:") if len(roots) > 1 else (lambda i: "")
+    plan, files, story_key = {}, [], {}
+    for i, (root, pf) in enumerate(zip(roots, plans)):
+        for c in (json.loads(x) for x in open(pf, encoding="utf-8") if x.strip()):
+            plan[tag(i) + c["tag"]] = c
+        files += [(tag(i), f) for f in sorted(glob.glob(f"{root}/shards/*.parquet"))]
+    for i, croot in enumerate(x for x in a.content.split(",") if x):
+        for f in glob.glob(f"{croot}/*/news.jsonl"):
+            for x in open(f, encoding="utf-8"):
+                d = json.loads(x)
+                story_key[(tag(i), d["_lang"], d["_idx"])] = d.get("_pool_id") or d.get("url")
     pages = []
     with ProcessPoolExecutor(a.procs) as ex:
         for res in ex.map(scan, files, chunksize=4):
@@ -77,11 +93,12 @@ def main():
     errs, ends = collections.Counter(), collections.Counter()
     last = {}
     # one record per page name; a re-render log (_gen_log_fix*.jsonl) overrides the first pass
-    for f in sorted(glob.glob(f"{a.root}/_gen_log_*.jsonl"), key=lambda f: ("_fix" in f, f)):
-        for x in open(f, encoding="utf-8"):
-            d = json.loads(x)
-            if not d.get("skipped"):
-                last[d["name"]] = d
+    for i, root in enumerate(roots):
+        for f in sorted(glob.glob(f"{root}/_gen_log_*.jsonl"), key=lambda f: ("_fix" in f, f)):
+            for x in open(f, encoding="utf-8"):
+                d = json.loads(x)
+                if not d.get("skipped"):
+                    last[tag(i) + d["name"]] = d
     for d in last.values():
         if d.get("error"):
             errs[d["error"].split(":")[0]] += 1
@@ -102,8 +119,9 @@ def main():
         elif p["type"] not in ("newspaper",) and not str(st.get("doc", "")).startswith(("br", "co", "ad")):
             no_pack += 1
         allowed = set(c.get("stories") or [])
+        w = p["shard"].split(":", 1)[0] + ":" if ":" in p["shard"] else ""
         for s in st.get("stories") or []:
-            story_pages[(p["lang"], s)].add(p["name"])
+            story_pages[(p["lang"], story_key.get((w, p["lang"], s), (w, s)))].add(w + p["name"])
             if s not in allowed:
                 foreign_story += 1
     rep["ledger"] = {"packs_printed": len(pack_units),
