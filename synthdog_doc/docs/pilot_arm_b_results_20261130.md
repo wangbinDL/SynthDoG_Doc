@@ -72,6 +72,8 @@ B 组只用 204,276 张唯一合成整页训练，最终模型在三套评测集
 
 本地小证据根：`/data/synthdog-doc/pilot-20261128/`。模型、完整预测和评分文件根：`/mnt/wangbin02-jfs/processed/synthdog_doc/pilot-20261128-v1/`。图片预览及原始答案未提交 Git。
 
+B 结果的小证据已在 2026-11-30 03:08（UTC+8）持久归档到上述 JFS 根下的 `reports/arm-b-20261130-v1/`：42 个文件、528,001 字节有效载荷，逐文件 SHA-256 校验并读回通过。归档中的 `MANIFEST.json` SHA-256 为 `ccfc0a970cdf228fb9e8f572e9857cf4499936ea7744656f349d05d943046dad`；该目录包含归档时的结果文档快照，后续文档更新不覆盖它。清单列出各文件位置和原始来源，本地临时证据清理后仍可据此复核。归档验收记录为 `B_evidence_archive_verified_0309.json`。
+
 | 内容 | 相对小证据根的路径 |
 |---|---|
 | 最终训练验收 | `training/arm-b/accepted.json` |
