@@ -53,6 +53,20 @@ def arm_status(tasks, letter):
         return '已分配训练节点，核验输入或加载模型中'
     if phase in ('Pending', 'Starting', 'Queued') or train.get('tmux_alive'):
         return '训练已提交，等待整机卡位'
+    if letter == 'a' and 'remix_full' in tasks:
+        remix = tasks['remix_full']
+        verification = tasks.get('accept_remixed_recipe', {})
+        if failed(remix) or failed(verification):
+            return '数据顺序处理未成功，正在核查'
+        if accepted(verification, 'training_ready'):
+            return '数据与读取顺序已验收，准备提交训练'
+        if remix.get('artifact_status') == 'frozen':
+            return '样本重排已完成，正在核验最终文件与读取顺序'
+        progress = remix.get('progress') or {}
+        if progress.get('stage') == 'permuting_fragments':
+            return f"打乱训练样本顺序：{progress['done']:,} / {progress['total']:,} 个源分片"
+        if progress.get('stage') == 'merging_shuffled_fragments':
+            return f"写入重排后的训练文件：{progress['done']} / {progress['total']} 组"
     if tasks.get('prepare_formal_configs', {}).get('artifact_status') == 'formal_launches_verified':
         return '训练输入已验收，等待前序任务与卡位'
     if tasks.get('freeze', {}).get('artifact_status') == 'frozen':
