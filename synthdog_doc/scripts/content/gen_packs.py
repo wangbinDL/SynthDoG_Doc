@@ -43,7 +43,13 @@ from synthdog_doc.langs import LANGS  # noqa: E402
 PROMPT_VER = "v2.2-20261129"
 # exams of the 2M scale-up (v2.3): grounded in the seed, less common syllabus points, no stock textbook problems -- in the
 # rehearsal 6.2 % of the question paragraphs of wave 2 repeated wave 1 (4.6 % reworded stock problems, 1.6 % verbatim)
-EXAM_STYLE = "v2.3"
+EXAM_STYLE = "legacy"   # v2.3 rejected: blind judges preferred the legacy exams in 96-98 % of pairs
+# v2.4: an exam covers sampled syllabus units of its subject and level (as real unit tests / mid-terms / finals do), so
+# exams spread over the syllabus instead of all testing the same core chapters; no seed grounding (v2.3's random web
+# seeds made questions off-level and contrived). Units: exam_units.json (24 per subject x level, generated once by Sol).
+EXAM_UNITS = json.loads((Path(__file__).with_name("exam_units.json")).read_text(encoding="utf-8"))
+UNITS_PER_KIND = {"quiz": (1, 1), "unit test": (1, 2), "mid-term examination": (2, 3), "mock examination": (4, 6),
+                  "final examination": (4, 6), "national / board examination": (5, 7), "entrance examination": (4, 6)}
 EXAM_THEMES = ["a local industry or workplace", "a sports club or tournament", "market prices and household budgets",
                "weather and climate records", "a school or community event", "public transport timetables",
                "cooking and recipes", "a festival or holiday", "a historical site or museum", "a public health campaign",
@@ -218,6 +224,13 @@ def topic_and_params(kind, rng):
                 "mathnote": "Use LaTeX $...$ for all formulas; include calculation questions." if mathy else ""}
         struct = (f"{p['questions']} questions in {p['sections']} sections; question mix: {p['emphasis']}; a {ek} for "
                   f"{level}")
+        if EXAM_STYLE == "v2.4" and EXAM_UNITS.get(f"{subj}|{level}"):
+            lo, hi = UNITS_PER_KIND.get(ek, (3, 5))
+            units = rng.sample(EXAM_UNITS[f"{subj}|{level}"], rng.randint(lo, hi))
+            p["units"] = units
+            struct += (f". This paper covers only these syllabus units: {'; '.join(units)}. Write fresh questions on them "
+                       f"with level-appropriate, realistic contexts and your own numbers; do not reproduce the stock worked "
+                       f"examples that most textbooks use")
         if EXAM_STYLE == "v2.3":
             themes = rng.sample(EXAM_THEMES, 3)
             p["themes"] = themes
@@ -492,7 +505,7 @@ def main():
     ap.add_argument("--ds-cap", type=int, default=64, help="requests in flight on the DeepSeek route in this process")
     ap.add_argument("--paper-model", default=None, help="override the paper model (e.g. the Sol id while DeepSeek is down)")
     ap.add_argument("--paper-effort", default=None, help="paper reasoning effort: default / low (the default) / none")
-    ap.add_argument("--exam-style", default=EXAM_STYLE, help="v2.3 (originality rules) or legacy (the pilot's exams)")
+    ap.add_argument("--exam-style", default=EXAM_STYLE, help="legacy (the pilot's exams), v2.4 (sampled syllabus units) or v2.3 (rejected)")
     ap.add_argument("--dry", action="store_true", help="print one prompt per kind and exit")
     a = ap.parse_args()
     if a.paper_model:
