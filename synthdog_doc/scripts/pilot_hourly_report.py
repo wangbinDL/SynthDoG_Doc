@@ -14,11 +14,85 @@ from pathlib import Path
 from pilot_live_progress import ARMS, accepted, failed, latest_attempt, project_progress
 
 LOCAL = dt.timezone(dt.timedelta(hours=8))
+REPORT_VERSION = 2
 RECIPES = {
     'A_real_synth': ('A：真实五任务 + 合成整页', 5197824, 20304),
     'B_synth': ('B：仅合成整页', 204288, 798),
     'C_synth_elements': ('C：合成整页 + 布局 + 裁块', 2001152, 7817),
 }
+
+
+def file_sha(path):
+    digest = hashlib.sha256()
+    with Path(path).open('rb') as stream:
+        for block in iter(lambda: stream.read(4 * 1024 * 1024), b''):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def retained_success(snapshot, config, ledger, now):
+    """Read-only reporting projection; never change watcher state or launch gates."""
+    projected = json.loads(json.dumps(snapshot))
+    evidence = {}
+    observed = dt.datetime.fromisoformat(snapshot['observed_at'].replace('Z', '+00:00'))
+    if not -60 <= (now - observed).total_seconds() <= 300:
+        return projected, evidence
+    error = snapshot.get('platform_query_error') or {}
+    lines = [line.strip() for line in error.get('stderr', '').splitlines() if line.strip()]
+    pattern = r'Error from server \(NotFound\): rjobs\.rjob\.brainpp\.cn "(ws-[a-z0-9-]+)" not found'
+    matches = [re.fullmatch(pattern, line) for line in lines]
+    if not error.get('returncode') or not lines or not all(matches):
+        return projected, evidence
+    missing = {match[1] for match in matches}
+    roles = {'train': 'training', 'accept': 'acceptance', 'eval': 'inference'}
+    for name, task in projected['tasks'].items():
+        match = re.fullmatch(r'(train|accept|eval)_arm_([abc])(?:_retry[1-9][0-9]*)?', name)
+        job = task.get('rjob')
+        if not match or task.get('platform') is not None or job not in missing or failed(task):
+            continue
+        path = ledger / (job + '.json')
+        try:
+            raw = path.read_bytes()
+            record = json.loads(raw)
+            binding = config['actions'][name]
+            fields = ('client_log', 'client_exit', 'business_exit', 'completion')
+            expected = {binding[key] for key in fields if key in binding}
+            terminal = record['terminal']
+            worker = terminal['taskStatuses']['worker']
+            if (record['schema'] != 1 or record['status'] != 'successful_terminal_preserved' or
+                    record['job'] != job or not record['uid'] or record['task_name'] != name or
+                    record['label'] != f'arm-{match[2]}-v2' or record['role'] != roles[match[1]] or
+                    record['replicas_requested'] != 1 or terminal['phase'] != 'Succeeded' or
+                    not terminal['finishTime'] or worker.get('succeeded') != 1 or
+                    any(worker.get(k, 0) for k in ('active', 'pending', 'starting', 'failed')) or
+                    not {'client_log', 'client_exit'} <= binding.keys() or
+                    expected != set(record['bound_files'])):
+                continue
+            if any(file_sha(p) != digest for hashes in (record['bound_files'], record['source_files'])
+                   for p, digest in hashes.items()):
+                continue
+            if any(Path(binding[k]).read_text().strip() != '0' or str(task.get(k)) != '0'
+                   for k in ('client_exit', 'business_exit') if k in binding):
+                continue
+            jobs = set()
+            with Path(binding['client_log']).open(errors='replace') as stream:
+                for line in stream:
+                    jobs.update(re.findall(r'\brjob=(?:shai-core/)?(ws-[a-z0-9-]+)', line))
+            if jobs != {job}:
+                continue
+            if match[1] != 'train':
+                completion = json.loads(Path(binding['completion']).read_text())
+                status = {'accept': 'training_accepted', 'eval': 'inference_complete'}[match[1]]
+                if (task.get('completion_path') != binding['completion'] or
+                        task.get('artifact_status') != status or completion.get('status') != status):
+                    continue
+            task['platform'] = terminal
+            evidence[name] = {'job': job, 'uid': record['uid'], 'ledger': str(path),
+                              'ledger_sha256': hashlib.sha256(raw).hexdigest()}
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            # Missing, changed or partial evidence cannot promote a task to complete.
+            continue
+    return projected, evidence
 
 
 def elapsed_seconds(value):
@@ -216,11 +290,16 @@ def publish(root, out, now=None):
             age = (now - dt.datetime.fromisoformat(last['generated_at'])).total_seconds()
             if age < 0:
                 raise ValueError('hourly report time moved backwards')
-            if age < 3600 and (out / last['file']).exists() and (out / 'latest.html').exists():
+            if (age < 3600 and last.get('report_version') == REPORT_VERSION and
+                    (out / last['file']).exists() and (out / 'latest.html').exists()):
                 return {'status': 'not_due', 'next_after_seconds': math.ceil(3600 - age)}
         source_paths = [root / 'pilot_watch.latest.json', root.parent / 'portal_src/pilot_qwen35.json']
         raw = [p.read_bytes() for p in source_paths]
         snapshot, pilot = (json.loads(x) for x in raw)
+        config_path = root / 'pilot_watch.config.json'
+        config_raw = config_path.read_bytes() if config_path.exists() else b'{}'
+        snapshot, terminal_evidence = retained_success(
+            snapshot, json.loads(config_raw), root / 'terminal_ledger_v1', now)
         logs, acceptance_receipts, acceptance_hashes = {}, {}, {}
         for letter in ARMS.values():
             train = latest_attempt(snapshot['tasks'], 'train_arm_' + letter)
@@ -233,6 +312,8 @@ def publish(root, out, now=None):
                 acceptance_receipts[letter] = json.loads(content)
                 acceptance_hashes[letter] = hashlib.sha256(content).hexdigest()
         report = make_report(snapshot, pilot, logs, now, acceptance_receipts)
+        if terminal_evidence:
+            report['notes'].append('平台已回收的历史任务，按同一任务的已保存成功记录、退出码和产物摘要核验；不改变训练或评测放行条件。')
         file = now.astimezone(LOCAL).strftime('%Y%m%dT%H%M%S') + '.html'
         page, markdown = render(report, last['file'] if last else None)
         # The publisher lock and equality check preserve previously written snapshots.
@@ -243,8 +324,11 @@ def publish(root, out, now=None):
         atomic_write(archive.with_suffix('.md'), markdown)
         atomic_write(out / 'latest.html', page)
         atomic_write(out / 'latest.md', markdown)
-        record = {**report, 'file': file, 'html_sha256': hashlib.sha256(page.encode()).hexdigest(),
+        record = {**report, 'report_version': REPORT_VERSION, 'file': file,
+                  'html_sha256': hashlib.sha256(page.encode()).hexdigest(),
                   'source_sha256': {str(p): hashlib.sha256(b).hexdigest() for p, b in zip(source_paths, raw)},
+                  'watch_config_sha256': hashlib.sha256(config_raw).hexdigest(),
+                  'retained_terminal_evidence': terminal_evidence,
                   'acceptance_sha256': acceptance_hashes,
                   'log_evidence': {k: {f: v[f] for f in ('mtime', 'tail_sha256', 'bytes_read') if f in v}
                                    for k, v in logs.items()}}

@@ -1,5 +1,6 @@
 """Progress summaries must not invent an ETA or turn saved steps into acceptance."""
 import datetime as dt
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -7,7 +8,13 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-from pilot_hourly_report import make_report, publish, render, speed_window  # noqa: E402
+from pilot_hourly_report import (  # noqa: E402
+    make_report,
+    publish,
+    render,
+    retained_success,
+    speed_window,
+)
 
 NOW = dt.datetime(2026, 11, 29, 14, 0, tzinfo=dt.timezone.utc)
 
@@ -136,3 +143,113 @@ def test_public_page_escapes_data_and_uses_light_utf8():
     assert '<script>unsafe</script>' not in page
     assert '&lt;script&gt;unsafe' in page
     assert '/data/' not in page
+
+
+@pytest.fixture
+def retained(tmp_path):
+    job, name = 'ws-pilot-inference-b', 'eval_arm_b_retry1'
+    s = snapshot()
+    s['tasks']['train_arm_b'] = {'platform': {'phase': 'Succeeded'}, 'client_exit': '0',
+                                'run_dir': '/run-b', 'rjob': 'job-b'}
+    s['tasks']['accept_arm_b'] = {'platform': {'phase': 'Succeeded'}, 'client_exit': '0',
+                                 'business_exit': '0', 'artifact_status': 'training_accepted'}
+    binding = {}
+    for key, content in {'client_log': 'rjob=shai-core/' + job, 'client_exit': '0\n',
+                         'business_exit': '0\n', 'completion': '{"status":"inference_complete"}'}.items():
+        p = tmp_path / key
+        p.write_text(content)
+        binding[key] = str(p)
+    s['tasks'][name] = {'platform': None, 'rjob': job, 'client_exit': '0', 'business_exit': '0',
+                        'artifact_status': 'inference_complete', 'completion_path': binding['completion']}
+    s['platform_query_error'] = {'returncode': 1, 'stderr':
+        f'Error from server (NotFound): rjobs.rjob.brainpp.cn "{job}" not found\n'}
+    record = {'schema': 1, 'status': 'successful_terminal_preserved', 'job': job, 'uid': 'uid-b',
+              'label': 'arm-b-v2', 'task_name': name, 'role': 'inference', 'replicas_requested': 1,
+              'terminal': {'phase': 'Succeeded', 'finishTime': NOW.isoformat(),
+                           'taskStatuses': {'worker': {'succeeded': 1}}},
+              'bound_files': {p: hashlib.sha256(Path(p).read_bytes()).hexdigest()
+                              for p in binding.values()}, 'source_files': {}}
+    ledger_path = tmp_path / (job + '.json')
+    ledger_path.write_text(json.dumps(record))
+    pilot = {'runs': [{'arm': 'B_synth', 'stages': {
+        stage: {'results': {key: {'status': 'verified'} for key in ('official', 'real', 'synthetic')}}
+        for stage in ('one', 'two')}}]}
+    receipt = {'b': {'status': 'training_accepted', 'arm': 'B_synth', 'run_dir': '/run-b',
+                     'terminal_record': {'rjob': 'job-b'}}}
+    return s, {'actions': {name: binding}}, tmp_path, ledger_path, pilot, receipt
+
+
+def test_collected_success_finishes_report_without_changing_watcher(retained):
+    s, config, ledger, _, pilot, receipt = retained
+    projection, evidence = retained_success(s, config, ledger, NOW)
+    report = make_report(projection, pilot, {}, NOW, receipt)
+    assert len(evidence) == 1
+    assert not any(row[0].startswith('B：') for row in report['running'])
+    assert s['tasks']['eval_arm_b_retry1']['platform'] is None
+    # A subsequent pending training attempt still invalidates the old completion.
+    projection['tasks']['train_arm_b_retry1'] = {'platform': {'phase': 'Pending'},
+                                               'rjob': 'new-job', 'run_dir': '/new-run'}
+    report = make_report(projection, pilot, {}, NOW, receipt)
+    assert any(row[0].startswith('B：') for row in report['running'])
+
+
+@pytest.mark.parametrize('case', ['timeout', 'forbidden', 'mixed_error', 'wrong_notfound', 'stale',
+                                 'changed_log', 'wrong_role', 'wrong_attempt', 'active_replica',
+                                 'changed_completion', 'changed_source', 'live_failed', 'new_pending',
+                                 'missing_bound_file', 'wrong_exit'])
+def test_retention_never_converts_unknown_or_changed_attempt_to_success(retained, case):
+    s, config, ledger, path, _, _ = retained
+    task = s['tasks']['eval_arm_b_retry1']
+    record = json.loads(path.read_text())
+    if case in ('timeout', 'forbidden'):
+        s['platform_query_error']['stderr'] = {'timeout': 'deadline exceeded', 'forbidden': 'Forbidden'}[case]
+    elif case == 'mixed_error':
+        s['platform_query_error']['stderr'] += 'Forbidden\n'
+    elif case == 'wrong_notfound':
+        s['platform_query_error']['stderr'] = s['platform_query_error']['stderr'].replace('inference-b', 'other')
+    elif case == 'stale':
+        s['observed_at'] = (NOW - dt.timedelta(seconds=301)).isoformat()
+    elif case == 'changed_log':
+        (ledger / 'client_log').write_text('rjob=ws-another')
+    elif case == 'wrong_role':
+        record['role'] = 'training'
+    elif case == 'wrong_attempt':
+        record['task_name'] = 'eval_arm_b'
+    elif case == 'active_replica':
+        record['terminal']['taskStatuses']['worker']['active'] = 1
+    elif case == 'changed_completion':
+        (ledger / 'completion').write_text('{')
+    elif case == 'changed_source':
+        record['source_files'][str(ledger / 'absent')] = 'old-digest'
+    elif case == 'live_failed':
+        task['platform'] = {'phase': 'Failed'}
+    elif case == 'new_pending':
+        task['platform'] = {'phase': 'Pending'}
+    elif case == 'missing_bound_file':
+        record['bound_files'].pop(str(ledger / 'client_log'))
+    elif case == 'wrong_exit':
+        task['client_exit'] = '143'
+    path.write_text(json.dumps(record))
+    projection, evidence = retained_success(s, config, ledger, NOW)
+    assert evidence == {}
+    assert projection == s
+
+
+def test_new_report_version_creates_revision_and_keeps_old_archive(tmp_path):
+    root = tmp_path / 'run'
+    root.mkdir()
+    (tmp_path / 'portal_src').mkdir()
+    (tmp_path / 'portal_src/pilot_qwen35.json').write_text('{}')
+    (root / 'pilot_watch.latest.json').write_text(json.dumps(snapshot()))
+    out = tmp_path / 'public'
+    first = publish(root, out, NOW)
+    original = (out / first['file']).read_bytes()
+    receipt = root / 'hourly_report.latest.json'
+    old = json.loads(receipt.read_text())
+    old.pop('report_version')
+    receipt.write_text(json.dumps(old))
+    revision = publish(root, out, NOW + dt.timedelta(minutes=5))
+    assert revision['status'] == 'hourly_report_published'
+    assert first['file'] != revision['file']
+    assert (out / first['file']).read_bytes() == original
+    assert publish(root, out, NOW + dt.timedelta(minutes=6))['status'] == 'not_due'
