@@ -267,9 +267,12 @@ def main():
             key = f"{lang}|{kind}"
             n_printed = sum(1 for r in src if (r.get("_idx") in shown_s if kind == "news"
                                                else (r.get("_pid") or pid(lang, kind, r)) in shown_p))
-            hist = (state["per_wave"].get(key) or []) + [n_printed]
-            new_state["per_wave"][key] = hist[-3:]
-            target = max(math.ceil(a.factor * sum(hist[-3:]) / len(hist[-3:])),
+            # printed per planned page (waves differ in size: the 2M lanes ramp from 111 to 555 pages per type)
+            prev_pages = state.get("plan_pages") or 111
+            hist = [x if isinstance(x, float) else x / 111 for x in state["per_wave"].get(key) or []]
+            hist = (hist + [n_printed / prev_pages])[-3:]
+            new_state["per_wave"][key] = hist
+            target = max(math.ceil(a.factor * sum(hist) / len(hist) * a.plan_pages),
                          math.ceil(a.offer_margin * offer[kind]))
             need = max(0, target - len(carry))
             if kind == "news":                              # raw articles -> usable stories
@@ -347,6 +350,7 @@ def main():
     summary = {k: dict(v) for k, v in tot.items()}
     (nxt / "_roll.json").write_text(json.dumps(summary, indent=1))
     new_state["waves"] = state["waves"] + [a.next]
+    new_state["plan_pages"] = a.plan_pages
     for path in [nxt / "_roll_state.json"] + ([st_path] if st_path else []):    # the wave's copy is the one that counts
         tmp = path.with_name(path.name + ".tmp")
         tmp.write_text(json.dumps(new_state))

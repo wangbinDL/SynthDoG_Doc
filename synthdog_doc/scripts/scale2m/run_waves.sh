@@ -15,8 +15,10 @@
 #      LANGS      the run's languages (default all 20). Languages share nothing (dedup, ledger and eval checks are per
 #                 language), so the full run is split into lanes: one driver per language group, RUN names apart
 #      RENDER_WORKERS  queues that render (default: WORKERS); the first of WORKERS rolls, generates, plans, verifies
-#      GEN_LOCK=1 lanes generate one at a time (mkdir lock in the queue root): each takes the Sol routes' full
-#                 capacity while the other lane plans / renders / verifies
+#      SHARE=1    lanes share the model routes: a lane marks itself in $Q/SOLSHARE while it generates, and every
+#                 generating process runs at cap / (lanes generating) (llm._share_watch): alone a lane takes the full
+#                 capacity, two lanes split it, nobody waits for a lock
+#      PAGES_FIRST pages per language x type of the run's first wave (default PAGES): ramp up
 #      NEWS_POOLS news pools under content_2m, in order (default news_pool)
 set -u
 RUN=${1:?run}; P=${2:?previous wave}; shift 2; WAVES=("$@")
@@ -33,7 +35,8 @@ G=${WK[0]}
 read -ra RW <<< "${RENDER_WORKERS:-${WK[*]}}"
 N=${#RW[@]}
 LANGS=${LANGS:-en,zh-Hans,hi,es,ar,fr,bn,pt,id,ur,ru,de,ja,vi,ko,zh-Hant,tr,fa,th,it}
-LOCK=$Q/GENLOCK
+SHARE_DIR=$Q/SOLSHARE
+MARK=""
 ROOTS=${ROOTS_BEFORE:-$J/scale2m_rehearsal/w01,$J/scale2m_rehearsal/w02}
 PRIOR=${PRIOR_BASE:-/data/synthdog-doc/content_v2,w01,w02}
 PRINTED_ALL=${PRINTED_BASE:-/data/synthdog-doc/scale-2m/results/printed_all.json}
@@ -47,7 +50,9 @@ submit() {   # submit <worker> <job>; job body on stdin
   mkdir -p $Q/$w/todo $Q/$w/done
   rm -f $Q/$w/done/$j.rc $Q/$w/done/$j.log $Q/$w/done/$j.sh
   { echo "#!/bin/bash"; echo "set -e -u -o pipefail"
-    echo "export RUN=$RUN LANGS=$LANGS ASSET=$J/assets_2m_full SDD_ASSET_DIR=$J/assets_2m_full"; echo "cd $CODE"; cat; } \
+    echo "export RUN=$RUN LANGS=$LANGS ASSET=$J/assets_2m_full SDD_ASSET_DIR=$J/assets_2m_full"
+    [ -n "${SHARE:-}" ] && echo "export SOL_SHARE_DIR=$SHARE_DIR SOL_SHARE_ME=$RUN"
+    echo "cd $CODE"; cat; } \
     > $Q/$w/todo/.$j.tmp && mv $Q/$w/todo/.$j.tmp $Q/$w/todo/$j.sh
   log "SUBMIT $w $j"
 }
@@ -55,6 +60,7 @@ waitjob() {  # waitjob <worker> <job>: its rc (99: the worker's heartbeat is old
   local w=$1 j=$2 hb rc
   local stale=0
   while [ ! -e $Q/$w/done/$j.rc ]; do
+    [ -n "$MARK" ] && touch $MARK 2>/dev/null             # this lane is generating: keep its share marker fresh
     hb=$(cat $Q/$w/HEARTBEAT 2>/dev/null || true)
     if [ -n "$hb" ] && [ $(( $(date +%s) - hb )) -gt 300 ]; then
       stale=$((stale + 1))                  # two stale reads in a row (an unreadable file is not counted)
@@ -81,26 +87,16 @@ run1() {     # run1 <worker> <job>: submit (body on stdin), wait, one retry
   done
   return $rc
 }
-lock_gen() {     # one lane generates at a time; a lock whose holder stopped refreshing it for 20 minutes is taken over
-  [ -n "${GEN_LOCK:-}" ] || return 0
-  local t=0
-  until mkdir $LOCK 2>/dev/null; do
-    if [ -e $LOCK/hb ] && [ $(( $(date +%s) - $(stat -c %Y $LOCK/hb) )) -gt 1200 ]; then
-      log "GENLOCK stale (held by $(cat $LOCK/owner 2>/dev/null)): taking it over"; rm -rf $LOCK; continue
-    fi
-    [ $((t % 20)) = 0 ] && log "waiting for GENLOCK (held by $(cat $LOCK/owner 2>/dev/null))"
-    t=$((t + 1)); sleep 15
-  done
-  echo "$RUN $1 $(date '+%T')" > $LOCK/owner; touch $LOCK/hb
-  ( while [ -d $LOCK ] && grep -q "^$RUN " $LOCK/owner 2>/dev/null; do touch $LOCK/hb 2>/dev/null; sleep 60; done ) &
-  log "GENLOCK taken for $1"
+share_on() {      # this lane generates: its marker makes every generating process size its caps by the lanes active
+  [ -n "${SHARE:-}" ] || return 0
+  mkdir -p $SHARE_DIR; MARK=$SHARE_DIR/$RUN; touch $MARK
+  log "SHARE on ($(ls $SHARE_DIR | tr '\n' ' '))"
 }
-unlock_gen() {
-  [ -n "${GEN_LOCK:-}" ] || return 0
-  grep -q "^$RUN " $LOCK/owner 2>/dev/null && rm -rf $LOCK && log "GENLOCK released"
-  return 0
+share_off() {
+  [ -n "$MARK" ] || return 0
+  rm -f $MARK; MARK=""; log "SHARE off"
 }
-trap unlock_gen EXIT
+trap share_off EXIT
 
 render_all() {   # render_all <wave> [inject kill]: one part per render worker, a failed part rerun once
   local W=$1 k rc
@@ -161,25 +157,26 @@ log "WORKERS_UP $ALLW"
 NB=$(echo $ROOTS | tr ',' '\n' | wc -l)
 for i in "${!WAVES[@]}"; do
   W=${WAVES[$i]}
-  log "WAVE_START $W (prev $P)"
+  PG=${PAGES:-111}; [ $i = 0 ] && PG=${PAGES_FIRST:-$PG}
+  log "WAVE_START $W (prev $P, $PG pages per language x type)"
   run1 $G roll_$W <<EOF || die "roll $W"
 $PY -u scripts/scale2m/wave_roll.py --root $C --prev $P --next $W --printed $PRINTED_PREV --printed-key $P \\
-    --state $RES/roll_state.json --news-pools ${NEWS_POOLS:-news_pool} --plan-pages ${PAGES:-111} --langs $LANGS
+    --state $RES/roll_state.json --news-pools ${NEWS_POOLS:-news_pool} --plan-pages $PG --langs $LANGS
 mkdir -p $RES/roll_$W && cp $C/$W/_roll.json $C/$W/_wave.json $C/$W/_ranges.json $RES/roll_$W/
 EOF
   if [ -n "${PAUSE:-}" ]; then
     log "PAUSED before generating $W: touch $RES/GO_$W to continue"
     until [ -e $RES/GO_$W ]; do sleep 20; done
   fi
-  lock_gen $W
+  share_on
   run1 $G gen_$W <<EOF || die "generate $W"
 if [ -e $C/$W/_gen_done ]; then echo GEN_ALREADY_DONE; exit 0; fi
 bash $S/wave_gen.sh $W 0 all
 EOF
-  unlock_gen
+  share_off
   run1 $G plan_$W <<EOF || die "plan $W"
 export PRINTED=$PRINTED_ALL REPAIR=1 SKIP_PROSE=1
-bash $S/wave_plan.sh $W $PRIOR ${PAGES:-111}
+bash $S/wave_plan.sh $W $PRIOR $PG
 mkdir -p $RES/plan_$W && cp $C/$W/_exclude.stats.json $C/$W/_plan.summary.json $RES/plan_$W/
 EOF
   render_all $W $([ -n "${INJECT:-}" ] && [ $i = 1 ] && echo kill) || die "render $W"

@@ -13,6 +13,8 @@ from collections import Counter
 
 BLOCK_LANG_PAGES = 0.95      # every language prints >= 95 % of its planned pages (a supply failure below that);
 WARN_LANG_PAGES = 0.98       # 95-98 % is reported (the rehearsal printed 98.7 % of the plan overall)
+BLOCK_TYPE_PAGES, WARN_TYPE_PAGES = 0.80, 0.95   # per language x document type: a language's total can pass with
+                                                 # one type far short (newspaper pages without stories)
 WARN_DUP_ALL, WARN_DUP_KIND = 0.015, 0.05
 WARN_RENDER_ERR = 0.0005
 WARN_EXAM_REMOVED = 0.15     # exam questions that repeated an earlier one (before repair)
@@ -54,6 +56,17 @@ def main():
            if BLOCK_LANG_PAGES * want[lg] <= got[lg] < WARN_LANG_PAGES * want[lg]}
     if low:
         warn["languages_below_98pct"] = low
+    want_t, got_t = Counter(), Counter((v.get("pages_by_lang_type") or {}).get(tag) or {})
+    for c in plan:
+        want_t[f"{c['lang']}|{c['doc_type']}"] += c["pages"]
+    if got_t:                                 # (reports of older verify runs have no per-type counts)
+        far = {k: round(got_t[k] / want_t[k], 4) for k in want_t if got_t[k] < BLOCK_TYPE_PAGES * want_t[k]}
+        if far:
+            block["language_types_below_80pct"] = far
+        near_ = {k: round(got_t[k] / want_t[k], 4) for k in want_t
+                 if BLOCK_TYPE_PAGES * want_t[k] <= got_t[k] < WARN_TYPE_PAGES * want_t[k]}
+        if near_:
+            warn["language_types_below_95pct"] = dict(sorted(near_.items(), key=lambda kv: kv[1])[:12])
     info["pages"] = sum(got.values())
     info["planned"] = sum(want.values())
     ev = (v.get("eval_hits") or {}).get(tag)                  # eval paragraphs printed verbatim, >= 80 characters

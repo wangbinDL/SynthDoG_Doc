@@ -31,7 +31,8 @@ cd /data/code/ocr/synthdog-noreuse/synthdog_doc
   $PY -u scripts/content/finalize_library.py --content $C --waves ${PRIOR:+--prior $PRIOR} "${EXTRA[@]}" \
       --out $C/_exclude.json.tmp --procs 20 --langs $LANGS || { echo "FINALIZE_FAILED"; exit 6; }
   mv $C/_exclude.json.tmp $C/_exclude.json; mv $C/_exclude.json.stats.json $C/_exclude.stats.json
-  $PY -u scripts/content/plan_stream.py --content $C --langs $LANGS --pages $PAGES --chunk-pages 37 \
+  SEED=$(echo -n "$W" | cksum | cut -d' ' -f1)          # per wave: render seeds must not repeat across waves
+  $PY -u scripts/content/plan_stream.py --content $C --langs $LANGS --pages $PAGES --chunk-pages 37 --seed $SEED \
       --exclude-ledger $C/_exclude.json --out $C/_plan.jsonl.tmp || { echo "PLAN_FAILED"; exit 7; }
   mv $C/_plan.jsonl.summary.json $C/_plan.summary.json; mv $C/_plan.jsonl.tmp $C/_plan.jsonl
   echo "chunks $(wc -l < $C/_plan.jsonl)"

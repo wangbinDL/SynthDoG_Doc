@@ -117,11 +117,13 @@ def main():
         for res in ex.map(scan, files, chunksize=4):
             pages += res
     rep = {"shards": len(files), "plan_chunks": len(plan), "pages": len(pages)}
-    by_lang = {}
+    by_lang, by_lt = {}, {}
     for p in pages:                           # pages per wave tag ("0", "1", ... or "_" for one wave) and language
         w = p["shard"].split(":", 1)[0] if ":" in p["shard"] else "_"
         by_lang.setdefault(w, collections.Counter())[p["lang"]] += 1
+        by_lt.setdefault(w, collections.Counter())[f"{p['lang']}|{p['type']}"] += 1
     rep["pages_by_lang"] = {w: dict(c) for w, c in by_lang.items()}
+    rep["pages_by_lang_type"] = {w: dict(c) for w, c in by_lt.items()}
     evf.unlink()
     hits, short_hits, examples = collections.Counter(), collections.Counter(), {}
     for p in pages:

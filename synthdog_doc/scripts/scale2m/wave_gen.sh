@@ -7,7 +7,9 @@
 # A wave prepared by wave_roll.py (<wave>/_ranges.json) generates its job index ranges and edits its whole cut news pool
 # (first index / counts are then ignored). env: RUN (log dir name, default rehearsal), ASSET (photo pool dir), LANGS
 # (default all 20; a lane of the full run passes its own), NPROC (pack / news processes, default 4: the languages are
-# dealt round-robin), SOL_CAP / DS_CAP / NEWS_CAP (in flight per route and process, default 24 / 64 / 12).
+# dealt round-robin), NEWS_NPROC (news editing processes, default 2: languages balanced by their cut news pool, the
+# largest first), SOL_CAP / DS_CAP / NEWS_CAP (in flight per route and process, default 24 / 64 / 48: alone a lane's
+# phase 1 holds 4 x 24 + 2 x 48 = 192 per Sol route, the routes' cap; lanes sharing them scale down, llm._share_watch).
 # Every step resumes (finished items are skipped), so the script can be rerun after a kill.
 set -u
 W=${1:?wave}; F=${2:?first index}; PHASE=${3:-all}
@@ -19,6 +21,22 @@ PY=/home/wangbin02/anaconda3/bin/python3
 LANGS=${LANGS:-en,zh-Hans,hi,es,ar,fr,bn,pt,id,ur,ru,de,ja,vi,ko,zh-Hant,tr,fa,th,it}   # photo_assign / pack_enrich
                                                                     # default to the 10 legacy languages: always passed
 mapfile -t LGROUPS < <($PY -c "import sys; l = sys.argv[1].split(','); n = min(int(sys.argv[2]), len(l)); print('\n'.join(','.join(l[i::n]) for i in range(n)))" "$LANGS" "${NPROC:-4}")
+# news: the languages' cut pools differ a lot (zh-Hans needs ~4x the raw articles of en): longest processing first
+mapfile -t NGROUPS < <($PY - "$C" "$LANGS" "${NEWS_NPROC:-2}" <<'PYEOF'
+import sys
+from pathlib import Path
+c, langs, n = Path(sys.argv[1]), sys.argv[2].split(","), int(sys.argv[3])
+size = {lg: sum(1 for _ in open(c / "news_pool" / f"{lg}.jsonl", encoding="utf-8"))
+        if (c / "news_pool" / f"{lg}.jsonl").exists() else 0 for lg in langs}
+groups = [[] for _ in range(min(n, len(langs)))]
+load = [0] * len(groups)
+for lg in sorted(langs, key=lambda x: -size[x]):
+    k = load.index(min(load))
+    groups[k].append(lg)
+    load[k] += size[lg]
+print("\n".join(",".join(g) for g in groups if g))
+PYEOF
+)
 export SDD_ASSET_DIR=${ASSET:-/mnt/wangbin02-jfs/processed/synthdog_doc/assets_2m}
 mkdir -p "$LOGD"
 for i in $(seq 1 120); do mountpoint -q /mnt/wangbin02-jfs && break; sleep 1; done
@@ -47,10 +65,13 @@ if [ "$PHASE" = 1 ] || [ "$PHASE" = all ]; then
     $PY -u scripts/content/gen_packs.py --out $C --seeds $ROOT/library/seeds --langs "${LGROUPS[$g]}" "${GEN_ARGS[@]}" \
         --sol-cap ${SOL_CAP:-24} --ds-cap ${DS_CAP:-64} >> $LOGD/packs_$g.log 2>&1 &
     pids+=($!)
-    $PY -u scripts/content/news_edit.py --pool $C/news_pool --out $C --langs "${LGROUPS[$g]}" --n $NEWS_N --batch 8 \
-        --cap ${NEWS_CAP:-12} >> $LOGD/news_$g.log 2>&1 &
+  done
+  for g in "${!NGROUPS[@]}"; do
+    $PY -u scripts/content/news_edit.py --pool $C/news_pool --out $C --langs "${NGROUPS[$g]}" --n $NEWS_N --batch 8 \
+        --cap ${NEWS_CAP:-48} >> $LOGD/news_$g.log 2>&1 &
     pids+=($!)
   done
+  echo "pack groups ${LGROUPS[*]} | news groups ${NGROUPS[*]}"
   echo "phase 1 pids ${pids[*]}"
   waitall "${pids[@]}"; ok=$?
   echo "PHASE1_DONE $(date)"; grep -h "GEN_PACKS_DONE\|NEWS_EDIT_DONE" $LOGD/packs_*.log $LOGD/news_*.log

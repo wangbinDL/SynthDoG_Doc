@@ -159,6 +159,34 @@ _POOL = {}   # pool -> [Condition, {route: [in flight, cap, cooldown until]}]
 _FILTERED = re.compile(r"content manag|content.{0,40}not allowed|content filter|responsibleai", re.I | re.S)
 
 
+# Capacity sharing between the lanes of the 2M run (scale2m/run_waves.sh): a lane that generates keeps a marker file
+# in SOL_SHARE_DIR (its driver refreshes it); a process of lane SOL_SHARE_ME runs every pool at cap / (number of lanes
+# generating), so one lane alone takes the routes' full capacity and two lanes split it. Markers older than 90 minutes
+# do not count (a driver that died). Re-read every 20 s; requests already in flight are not cut.
+_SHARE = {"div": 1}
+
+
+def _share_watch():
+    d, me = os.environ.get("SOL_SHARE_DIR"), os.environ.get("SOL_SHARE_ME", "")
+    if not d:
+        return
+
+    def loop():
+        while True:
+            try:
+                now = time.time()
+                act = {f for f in os.listdir(d) if not f.startswith(".")
+                       and now - os.path.getmtime(os.path.join(d, f)) < 5400}
+                _SHARE["div"] = max(1, len(act | ({me} if me else set())))
+            except OSError:
+                pass
+            time.sleep(20)
+    threading.Thread(target=loop, daemon=True, name="pool-share").start()
+
+
+_share_watch()
+
+
 def set_pool_cap(pool, cap):
     """Requests in flight per route of a pool in this process. With several processes give each its share of the
     per-route cap (192 for Sol); a paused route's share is never moved to the other routes (that pushes them into
@@ -173,7 +201,8 @@ def _acquire(pool, avoid=()):
     with cv:
         while True:
             now = time.time()
-            free = [r for r, (n, c, cd) in routes.items() if n < c and cd <= now]
+            div = _SHARE["div"]
+            free = [r for r, (n, c, cd) in routes.items() if n < max(1, c // div) and cd <= now]
             pick = [r for r in free if r not in avoid] or free
             if pick:
                 r = min(pick, key=lambda x: (routes[x][0] / routes[x][1], random.random()))
