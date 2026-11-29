@@ -22,6 +22,15 @@ _LEDGER = None
 _EXPECTED_ROWS = None
 
 
+def distributed_budget(recipe, world):
+    """Scale rank count while preserving one pass and global batch 256."""
+    rows = recipe['training_rows']
+    if world not in (8, 16, 32, 64) or rows <= 0 or rows % 256:
+        raise ValueError('pilot requires 8/16/32/64 ranks and GBS-aligned frozen rows')
+    # 128 equal shards, two workers per rank: every worker has at least a shard.
+    return rows // world, rows // 256, 256 // world
+
+
 class TrainingLedger:
     def __init__(self, folder, rank, expected_rows):
         self.folder = Path(folder)
@@ -140,12 +149,9 @@ def install():
     manifest = json.loads(Path(os.environ["SDD_RECIPE_MANIFEST"]).read_text())
     recipe = manifest["arms"][os.environ["SDD_RECIPE_ARM"]]
     world = int(os.environ.get("WORLD_SIZE", "1"))
-    if world != 8 or recipe["training_rows"] % 256:
-        raise ValueError("pilot requires eight ranks and GBS-aligned frozen rows")
     if manifest["status"] != "frozen":
         raise ValueError("recipe is not frozen")
-    _EXPECTED_ROWS = recipe["training_rows"] // world
-    expected_steps = recipe["training_rows"] // 256
+    _EXPECTED_ROWS, expected_steps, accumulation = distributed_budget(recipe, world)
 
     class Completion(TrainerCallback):
         def on_train_end(self, args, state, control, **kwargs):
@@ -155,7 +161,7 @@ def install():
     def init(self, *args, **kwargs):
         global _LEDGER
         _INIT(self, *args, **kwargs)
-        if self.args.max_steps != expected_steps or self.args.gradient_accumulation_steps != 32:
+        if self.args.max_steps != expected_steps or self.args.gradient_accumulation_steps != accumulation:
             raise ValueError("optimizer budget disagrees with frozen recipe")
         if self.args.per_device_train_batch_size != 1 or self.template.remove_unused_columns:
             raise ValueError("set microbatch=1 and remove_unused_columns=false")

@@ -433,6 +433,28 @@ def three_dataset_table(synth, real):
     if official.get('provenance'):
         p = official['provenance']
         out += f'<p class="note">官方集实测来源：{e(p.get("run"))}；标注 SHA-256：<code>{e(p.get("gt_sha256"))}</code></p>'
+        if p.get('note'):
+            out += f'<p class="note">{e(p["note"])}</p>'
+        details = []
+        for name, result in official['models'].items():
+            counts = result.get('prediction_status')
+            if counts is None:
+                continue
+            failures = sum(value for key, value in counts.items()
+                           if key not in ('ok', 'truncated'))
+            fallback = sum(result.get('match_fallbacks', {}).values())
+            details.append([e(result.get('display', name)), result['pages'],
+                            counts.get('ok', 0), counts.get('truncated', 0), failures,
+                            result.get('empty_after_clean', 0), fallback])
+        if details:
+            out += ('<details><summary>官方集：完整页数、输出截断与评分回退</summary>' +
+                    table(['模型', '评测页数', '正常输出', '截断输出', '失败 / 空输出',
+                           '清理后变为空白', '评分回退'],
+                          details, num_cols=(1, 2, 3, 4, 5, 6)) +
+                    '<p class="note">截断页保留已生成内容，失败和空输出页也计入完整评测。'
+                    '正常输出仅表示推理正常结束，不表示内容全部识别正确。'
+                    '“清理后变为空白”另行统计原始返回非空、经固定 Markdown 清理后为空的页面，'
+                    '不代表额外的评测页。</p></details>')
     pilot_path = D / 'portal_src/pilot_qwen35.json'
     pilot = json.loads(pilot_path.read_text()) if pilot_path.exists() else {'runs': []}
     out += '<h3 id="pilot-compare">Qwen3.5-4B：三组训练 × 两种预测方式</h3>' + pilot_comparison_table(pilot)

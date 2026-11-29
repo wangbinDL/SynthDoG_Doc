@@ -1,0 +1,77 @@
+--- a/docparse/evaluate/vllm_infer.py
++++ b/docparse/evaluate/vllm_infer.py
+@@ -336,6 +336,8 @@
+     ap.add_argument("--max-pixels", type=int, required=True,
+                     help="must equal the checkpoint's training max_pixels")
+     ap.add_argument("--max-new-tokens", type=int, default=4096)
++    ap.add_argument("--seed", type=int, required=True)
++    ap.add_argument("--temperature", type=float, required=True)
+     # 抑制重复退化。实测 Qwen3.5-0.8B 有 19.4% 的页面顶到 max_new_tokens，其中 83%
+     # 把预算翻倍后仍然顶满 —— 它们是卡在重复循环里（`\sum_{j=1}^{n} U_{j}` 无限重复），
+     # 加预算只是把浪费翻倍。上游三个 SOTA OCR 模型的口径可以直接参考：
+@@ -424,6 +426,7 @@
+         gpu_memory_utilization=args.gpu_memory_utilization,
+         tensor_parallel_size=args.tensor_parallel_size,
+         trust_remote_code=True,
++        seed=args.seed,
+     )
+     # GDN prefill 后端（见 --gdn-prefill-backend）只对**有线性注意力层的模型**有意义，
+     # 按 checkpoint 自己的 config 判、不按模型名。为什么要判而不是无条件传：引擎用不到
+@@ -443,7 +446,7 @@
+     llm = LLM(**engine_kwargs)
+     # temperature=0 to match the transformers-backend baseline this replaces.
+     # No repetition_penalty on purpose: it would change what is being measured.
+-    sp_kw = dict(temperature=0.0, max_tokens=args.max_new_tokens)
++    sp_kw = dict(temperature=args.temperature, max_tokens=args.max_new_tokens)
+     for k, v in (("repetition_penalty", args.repetition_penalty),
+                  ("presence_penalty", args.presence_penalty),
+                  ("frequency_penalty", args.frequency_penalty)):
+@@ -534,31 +537,32 @@
+     _unknown: dict[str, str] = {}
+     if _instruction is None:
+         _unknown["prompts_sha256"] = "本次没有渲染任何 prompt（没有可哈希的输入）"
+-    # ★ 只记**本次真的可观测**的三项：`max_pixels`/`max_new_tokens`/`temperature` 都是本进程
+-    #   实际传给引擎的值（`sp_kw` / `engine_kwargs`）。
+-    #   ⚠️ `enable_thinking` / `repetition_penalty` / `max_images` **不记**：
+-    #     `--enable-thinking` 与 `--max-images` 在 ODB 整页链路上**根本没传**（registry 已登记
+-    #     `thinking-exceptions-not-passed` / `rep-penalty-not-passed`），本进程看到的 "false"/1
+-    #     是 argparse **默认值**，不是观测值。§4.1 明令「不得从 CLI 默认值抄写」；而且回填端
+-    #     从日志里也看不到这三项，只能写 None —— 两边都按 None 记，**同一真实口径才同一个 id**
+-    #     （实测 2026-10-08：一端记 "false"/1、另一端记 None 会让新旧 run 分裂成两个分区）。
++    # This isolated pilot entry records the actual template switch and SamplingParams.
+     generation = infer_meta.build_generation(
+         max_pixels=args.max_pixels,
+         max_new_tokens=args.max_new_tokens,
+-        temperature=float(sp_kw["temperature"]),
++        temperature=float(sampling.temperature),
++        enable_thinking=think_flag,
++        repetition_penalty=float(sampling.repetition_penalty),
++        max_images=engine_kwargs["limit_mm_per_prompt"]["image"],
+         instruction=_instruction,
+         rendered_prompts_sha256=(_rendered_hasher.hexdigest() if _rendered_rows else None),
+         # 溯源（不进 setting_id）：这个值是本进程收到的，来源由调用方在合并时补。
+         max_pixels_source="vllm_infer CLI（实际传给引擎的值）",
+         sampling_params_repr=json.dumps(sp_kw, sort_keys=True),
+-        unknown_reason={
+-            **_unknown,
+-            "enable_thinking": "本链路未传 --enable-thinking（见 registry 偏差 "
+-                               "thinking-exceptions-not-passed）；不按 CLI 默认值填",
+-            "repetition_penalty": "本链路未传该旗（registry 偏差 rep-penalty-not-passed）",
+-            "max_images": "本链路未传 --max-images；不按默认值填",
+-        },
++        unknown_reason=_unknown,
+     )
++    generation.update({
++        "seed": engine_kwargs["seed"],
++        "max_model_len": engine_kwargs["max_model_len"],
++        "tensor_parallel_size": engine_kwargs["tensor_parallel_size"],
++        "max_num_seqs": engine_kwargs["max_num_seqs"],
++        "gpu_memory_utilization": engine_kwargs["gpu_memory_utilization"],
++        "gdn_prefill_backend": engine_kwargs["additional_config"]["gdn_prefill_backend"],
++        "presence_penalty": float(sampling.presence_penalty),
++        "frequency_penalty": float(sampling.frequency_penalty),
++        "chunk": args.chunk,
++    })
+     try:
+         # ★ sidecar 名必须与**读取端**（page_eval.merge_infer_meta_into_summary）一致。
+         #   `--out` 是 `odb_infer_output.<name>.jsonl`，它的 stem 带 `odb_infer_output.`

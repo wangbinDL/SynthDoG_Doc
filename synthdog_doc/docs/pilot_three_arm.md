@@ -22,6 +22,7 @@
 - checkpoint 单独核验配置、权重分片和最终保存记录；所有大数据和 checkpoint 写 JFS。
 
 当前诊断配置为 8 H800、GBS 256、每卡 microbatch 1、累积 32、固定种子 42、学习率 1e-5、cosine、warmup 3%、bf16/ZeRO-2，冻视觉编码器/对齐层、训练语言模型部分。训练图像上限 4MP、上下文上限 16384、答案预检上限 8192、packing=false、padding_free=true、thinking=false、严格编码失败即停。
+分布式预算支持 8/16/32/64 卡，累积次数相应为 32/16/8/4，保持 GBS256 和每组一遍数据；每 rank 两个数据读取进程。拓扑变化会改变规约次序，不能声称数值逐位等价。正式拓扑须实际分配并通过同拓扑消费核验。
 每组一遍有效数据，最多增加 255 个显式记录的补齐实例；这些实例会参与混排，`is_tail_repeat` 表示补齐身份，不保证物理位置在末尾。三组训练量和有效 token 数不同，不声称等算力或仅隔离单一机制。
 正式配置以已通过 GPU 冒烟后的快照为准。32 条处理器探针只用于模板/长度标定，不宣称全量处理器实编码。精确图像字节与长文本重合、已知文档身份的检查不证明未知来源文档完全独立。
 
@@ -36,6 +37,26 @@
 
 官方公开榜单和本项目官方数据集实测值分开显示；缺失结果显示待测，不能填写 0 或推测分数。
 用户指定的既有门户：`https://mmdata-wb.iap.platform.shaipower.com/docintel/synthdog-doc/benchmark.html`。
+
+评测实现与证据：
+
+- `freeze_pilot_eval.py` 固定完整的 5,514 页、图片字节哈希、GT 哈希、五任务提示词和运行代码；真实集按实际来源寻找图片，必要时物化到版本化 JFS 路径。最终目录在整份产物齐全后发布，同时生成不参与正式评分的 24 页冒烟子集。
+- `run_pilot_eval.py` 每个模型用一台 8 卡节点分片，生成整页、预测布局、裁块识别和拼页的原始输出。它核对所有页面身份、GT、图像及代码，并核对实际解码参数；按输出目录加锁，防止多个客户端重复写入。
+- `pilot_twostage.py` 固定裁块 pad=4、按输出位置生成唯一 ID、稳定阅读顺序、不限制块数；只读取完整 JSON 对象或截断数组中的完整前缀。`bbox` 固定为 0–1，Qwen 原生 `bbox_2d` 固定为 0–1000；两字段并存、越界、非有限或退化框不裁图。有限中英文类别表和既有容器过滤对原始模型与三组存点统一使用。`type` 优先于 `label`；缺失类别但有字符串 `text_content` 的块只作为文字识别任务，附带文字不进入最终输出。空页保留，参数和代码摘要进入评测版本。
+- 首次 24 页诊断暴露了原生坐标字段与旧解析器不兼容；旧诊断和合同保留，不作为效果结论。正式评测使用通过裁块、识别、拼页验证的新合同，类别表在全量开始前冻结，不按分数修改。
+- `prepare_benchmark_score_inputs.py` 保留完整预测尝试和终止状态，固定评分输入快照。`verify_benchmark_scores.py` 核对完整页面集合，先在页内聚合公式/表格，再复算总体三分项，防止元素多的页被重复加权。
+- 本次生成设置固定为 4MP、16384 output、65536 context、temperature=0、seed=0、thinking=false、repetition_penalty=1.1、presence/frequency penalty=0、TP1；相同设置才比较增益。超时匹配回退须标注，不能用“正常完成”掩盖。
+
+隔离运行目录由 `build_pilot_eval_runtime.py` 构建。它校验上游辅助模块摘要，只在副本应用 `patches/pilot_vllm_generation.patch`，显式传入 seed/temperature 并记录实际生成参数。构建后 11 个文件的摘要与已冻结运行目录逐一一致；不修改共享推理器。
+
+```bash
+python3 synthdog_doc/scripts/build_pilot_eval_runtime.py \
+  --upstream-evaluate <step-dataloop>/pipeline-docparse/src/docparse/evaluate \
+  --upstream-twostage <existing-two-stage-tools> --out <new-runtime-dir>
+python3 synthdog_doc/scripts/freeze_pilot_eval.py \
+  --sources <sources.json> --prompts <verified-task-prompts.json> \
+  --runtime <new-runtime-dir> --out <new-JFS-contract> --report <local-summary.json>
+```
 
 ## 可恢复状态
 

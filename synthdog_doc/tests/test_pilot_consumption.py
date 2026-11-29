@@ -12,6 +12,20 @@ import pilot_sft  # noqa: E402
 from verify_pilot_consumption import verify  # noqa: E402
 
 
+@pytest.mark.parametrize('world', [8, 16, 32, 64])
+def test_scaling_preserves_global_batch_and_exact_pass(world):
+    rows, steps, accumulation = pilot_sft.distributed_budget({'training_rows': 7680}, world)
+    assert rows * world == 7680
+    assert steps == 30 and accumulation * world == 256
+    assert 128 // world >= 2 and rows == steps * accumulation
+
+
+@pytest.mark.parametrize('world,rows', [(1, 7680), (128, 7680), (8, 7681), (8, 0)])
+def test_unsupported_topology_or_unaligned_data_is_rejected(world, rows):
+    with pytest.raises(ValueError, match='GBS-aligned'):
+        pilot_sft.distributed_budget({'training_rows': rows}, world)
+
+
 def item(oid, repeat=False):
     return [{"occurrence_id": oid, "element": "markdown", "is_tail_repeat": repeat}]
 
