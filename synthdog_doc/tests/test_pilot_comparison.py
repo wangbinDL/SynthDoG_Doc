@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-from build_portal_p2 import pilot_comparison_table, pilot_delta  # noqa: E402
+from build_portal_p2 import pilot_comparison_table, pilot_delta, pilot_stage_comparison_table  # noqa: E402
 
 
 def score(overall=80.0, **changes):
@@ -57,3 +57,17 @@ def test_raw_score_is_not_published_and_wrong_stage_is_rejected():
     data['baselines']['one_stage']['results']['official1651'] = score(stage='two_stage')
     with pytest.raises(ValueError, match='wrong inference stage'):
         pilot_comparison_table(data)
+
+
+def test_stage_interval_is_bound_to_current_score_receipts():
+    data = {'baselines': {
+        'one_stage': {'results': {'official1651': score(80, receipt_sha256='receipt')}},
+        'two_stage': {'results': {'official1651': score(83, stage='two_stage', receipt_sha256='receipt')}},
+    }, 'stage_comparisons': [{'model': 'original-v2', 'label': '原始模型', 'results': {
+        'official1651': {'status': 'comparison_verified', 'receipt_sha256': 'receipt',
+                         'overall_delta': 3, 'ci95': [1, 5]}}}]}
+    result = pilot_stage_comparison_table(data)
+    assert '+3.00' in result and '[+1.00, +5.00]' in result
+    data['stage_comparisons'][0]['results']['official1651']['receipt_sha256'] = 'stale-receipt'
+    with pytest.raises(ValueError, match='published scores'):
+        pilot_stage_comparison_table(data)

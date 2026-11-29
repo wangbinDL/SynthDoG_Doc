@@ -414,6 +414,50 @@ def pilot_comparison_table(pilot):
                   '多语言合成 ↑', '多语言真实 ↑'], rows, num_cols=(3, 4, 5))
 
 
+def pilot_stage_comparison_table(pilot):
+    """Display accepted paired changes, bound to the currently published scores."""
+    rows = []
+    sources = {'original-v2': pilot.get('baselines', {})}
+    sources.update({run['arm']: run.get('stages', {}) for run in pilot.get('runs', []) if 'arm' in run})
+    for item in pilot.get('stage_comparisons', []):
+        stages = sources.get(item['model'], {})
+        cells = []
+        available = False
+        for dataset in PILOT_DATASETS:
+            paired = item.get('results', {}).get(dataset)
+            if not paired or paired.get('status') != 'comparison_verified':
+                cells.append('<span class="note">待测</span>')
+                continue
+            one = stages.get('one_stage', {}).get('results', {}).get(dataset, {})
+            two = stages.get('two_stage', {}).get('results', {}).get(dataset, {})
+            if (any(s.get('status') != 'verified' for s in (one, two)) or
+                    not paired.get('receipt_sha256') or
+                    any(s.get('receipt_sha256') != paired['receipt_sha256'] for s in (one, two)) or
+                    not math.isfinite(paired['overall_delta']) or
+                    not math.isclose(two['overall'] - one['overall'], paired['overall_delta'], abs_tol=1e-9)):
+                raise ValueError('paired stage change does not match the published scores')
+            cell = f'{paired["overall_delta"]:+.2f}'
+            interval = paired.get('ci95')
+            if interval is not None:
+                if (len(interval) != 2 or not all(math.isfinite(v) for v in interval) or
+                        interval[0] > interval[1]):
+                    raise ValueError('invalid paired interval')
+                cell += f'<br><span class="note">[{interval[0]:+.2f}, {interval[1]:+.2f}]</span>'
+            cells.append(cell)
+            available = True
+        if available:
+            rows.append([e(item['label']), *cells])
+    if not rows:
+        return ''
+    return ('<h3>同一模型：二阶段相对一阶段的变化</h3>' +
+            table(['模型 / 训练配方', '官方 OmniDocBench', '多语言合成', '多语言真实'],
+                  rows, num_cols=(1, 2, 3)) +
+            '<p class="note">分差 = 二阶段 − 一阶段，正值表示二阶段分数更高。'
+            '方括号为 95% 配对重抽样区间；它只衡量这批评测样本的波动，'
+            '不包含训练随机种子或重复推理的波动。真实文档按 PDF 成组抽样；'
+            '合成集按页抽样，区间未覆盖共享模板和内容池造成的相关性。</p>')
+
+
 def three_dataset_table(synth, real):
     official_path = D / 'bench/runs/official1651/report.json'
     official = json.loads(official_path.read_text()) if official_path.exists() else {'models': {}}
@@ -462,6 +506,7 @@ def three_dataset_table(synth, real):
     out += ('<p class="note">括号内为相对同种预测方式原始模型的分差。只有数据版本、标注、评分器、'
             '生成设置和页数全部一致且完成核验时才显示分差；尚未完成的项显示“待测”。'
             '两阶段使用模型预测框，不使用标注框。单训练种子的试点不代表多种子稳定性。</p>')
+    out += pilot_stage_comparison_table(pilot)
     reference_path = D / 'portal_src/official_odb_reference.json'
     if reference_path.exists():
         refs = json.loads(reference_path.read_text())
