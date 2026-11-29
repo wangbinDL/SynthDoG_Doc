@@ -43,7 +43,9 @@ from synthdog_doc.langs import LANGS  # noqa: E402
 PROMPT_VER = "v2.2-20261129"
 SOL = "pool:sol"
 DEEPSEEK = "pool:deepseek"
-MODEL = {"paper": (DEEPSEEK, None), "exam": (SOL, "low"), "ppt": (SOL, "low"), "report": (SOL, "low"),
+# paper effort "low" (2026-11-30, 200 papers x 3 efforts, blind pairs judged by Opus / Astra / Gemini: low not worse than
+# the default in 51-57 % of pairs with equal scores, 22 % fewer output tokens; "none" lost 71-77 % of pairs)
+MODEL = {"paper": (DEEPSEEK, "low"), "exam": (SOL, "low"), "ppt": (SOL, "low"), "report": (SOL, "low"),
          "lesson": (SOL, "low"), "feature": (SOL, "low")}
 # per-model request concurrency and request rate (paygo Sol: 10 requests / s per account, shared with news_edit.py)
 CONC = {SOL: 4 * 48, DEEPSEEK: 64}   # requests in flight per process (set from --sol-cap / --ds-cap in main)
@@ -468,7 +470,7 @@ def main():
     ap.add_argument("--sol-cap", type=int, default=48, help="requests in flight per Sol route in this process")
     ap.add_argument("--ds-cap", type=int, default=64, help="requests in flight on the DeepSeek route in this process")
     ap.add_argument("--paper-model", default=None, help="override the paper model (e.g. the Sol id while DeepSeek is down)")
-    ap.add_argument("--paper-effort", default=None, help="reasoning effort of the paper model (DeepSeek: low / none)")
+    ap.add_argument("--paper-effort", default=None, help="paper reasoning effort: default / low (the default) / none")
     ap.add_argument("--dry", action="store_true", help="print one prompt per kind and exit")
     a = ap.parse_args()
     if a.paper_model:
@@ -476,7 +478,7 @@ def main():
         CONC.setdefault(a.paper_model, 16)
         _sems.setdefault(a.paper_model, threading.Semaphore(CONC[a.paper_model]))
     if a.paper_effort:
-        MODEL["paper"] = (MODEL["paper"][0], a.paper_effort)
+        MODEL["paper"] = (MODEL["paper"][0], None if a.paper_effort == "default" else a.paper_effort)
     for m, r in RPS.items():
         llm.set_rate(m, r)
     llm.set_pool_cap("sol", a.sol_cap)

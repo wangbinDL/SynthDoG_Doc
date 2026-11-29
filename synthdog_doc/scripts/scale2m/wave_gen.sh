@@ -13,6 +13,8 @@ C=$ROOT/$W
 LOGD=/data/synthdog-doc/scale-2m/logs/rehearsal/$W
 PY=/home/wangbin02/anaconda3/bin/python3
 LGROUPS=("en,zh-Hans,hi,es,ar" "fr,bn,pt,id,ur" "ru,de,ja,vi,ko" "zh-Hant,tr,fa,th,it")
+LANGS=en,zh-Hans,hi,es,ar,fr,bn,pt,id,ur,ru,de,ja,vi,ko,zh-Hant,tr,fa,th,it   # photo_assign / pack_enrich default to
+                                                                              # the 10 legacy languages
 export SDD_ASSET_DIR=/mnt/wangbin02-jfs/processed/synthdog_doc/assets_2m
 mkdir -p "$LOGD"
 for i in $(seq 1 120); do mountpoint -q /mnt/wangbin02-jfs && break; sleep 1; done
@@ -25,10 +27,10 @@ if [ "$PHASE" = 1 ] || [ "$PHASE" = all ]; then
   pids=()
   for g in 0 1 2 3; do
     $PY -u scripts/content/gen_packs.py --out $C --seeds $ROOT/library/seeds --langs "${LGROUPS[$g]}" --first $F \
-        --counts "$COUNTS" --sol-cap 24 --ds-cap 64 > $LOGD/packs_$g.log 2>&1 &
+        --counts "$COUNTS" --sol-cap 24 --ds-cap 64 >> $LOGD/packs_$g.log 2>&1 &
     pids+=($!)
     $PY -u scripts/content/news_edit.py --pool $C/news_pool --out $C --langs "${LGROUPS[$g]}" --n 2600 --batch 8 \
-        --cap 12 > $LOGD/news_$g.log 2>&1 &
+        --cap 12 >> $LOGD/news_$g.log 2>&1 &
     pids+=($!)
   done
   echo "phase 1 pids ${pids[*]}"
@@ -39,14 +41,17 @@ fi
 if [ "$PHASE" = 2 ] || [ "$PHASE" = all ]; then
   pids=()
   for k in paper report; do
-    $PY -u -m synthdog_doc.pack_enrich --kind $k --content $C --cap 24 --workers 96 > $LOGD/enrich_$k.log 2>&1 &
+    $PY -u -m synthdog_doc.pack_enrich --kind $k --content $C --langs $LANGS --cap 24 --workers 96 \
+        >> $LOGD/enrich_$k.log 2>&1 &
     pids+=($!)
   done
   for k in news feature lesson; do
-    $PY -u -m synthdog_doc.photo_assign --kind $k --strict --content $C --cap 36 --workers 144 > $LOGD/photos_$k.log 2>&1 &
+    $PY -u -m synthdog_doc.photo_assign --kind $k --strict --content $C --langs $LANGS --cap 36 --workers 144 \
+        >> $LOGD/photos_$k.log 2>&1 &
     pids+=($!)
   done
-  $PY -u -m synthdog_doc.photo_assign --kind ppt --content $C --cap 36 --workers 144 > $LOGD/photos_ppt.log 2>&1 &
+  $PY -u -m synthdog_doc.photo_assign --kind ppt --content $C --langs $LANGS --cap 36 --workers 144 \
+      >> $LOGD/photos_ppt.log 2>&1 &
   pids+=($!)
   echo "phase 2 pids ${pids[*]}"
   wait "${pids[@]}"
