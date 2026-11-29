@@ -216,6 +216,10 @@ def main():
     pidmap = {(lang, d["_idx"]): d.get("_pid") for lang in a.langs.split(",")
               if (CONTENT / lang / f"{a.kind}.jsonl").exists() for d in _rows(CONTENT / lang / f"{a.kind}.jsonl")}
     print("jobs", len(jobs), flush=True)
+    # build the candidate indexes once, before the threads start: lru_cache does not lock, and 100+ threads each loading
+    # the 200k-photo pool at the same time cost ~10 minutes of GIL time (2M canary w03)
+    for sc in sorted({LANGS[j[0]].script if a.strict else None for j in jobs}, key=str):   # = work()'s script
+        _cand_index(sc)
     ok = fail = 0
     with ThreadPoolExecutor(a.workers) as ex:
         futs = {ex.submit(work, a.kind, *j, lenient=a.retry_empty, strict=a.strict, pid=pidmap.get(j[:2])): j[:2]
