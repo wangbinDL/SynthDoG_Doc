@@ -24,6 +24,7 @@ whether it is usable as an editorial photo/illustration in a newspaper, magazine
 ("ok": false if it is mostly text, a table, a chart, a screenshot, a logo, a blank/abstract crop, a scanned page
 fragment, or of very poor quality).
 Return ONLY JSON: {{"items": [{{"n": 1, "topic": "...", "subject": "...", "ok": true}}, ...]}}"""
+MODEL, KEY = "pool:sol", "mid"   # the mid key's Sol route pool (llm.POOLS)
 _lock = threading.Lock()
 
 
@@ -69,7 +70,7 @@ def main(root, kinds, workers=14):
         def work(gi, grp):
             sp = tmp / f"{kind}_{gi}.jpg"
             sheet([r["path"] for r in grp], sp)
-            text, _ = llm.call("gpt-6.1-sol", PROMPT, images=[sp], max_tokens=3000, effort="low", timeout=300)
+            text, _ = llm.call(MODEL, PROMPT, images=[sp], max_tokens=3000, effort="low", timeout=300, key=KEY)
             items = llm.extract_json(text)
             items = items.get("items", items) if isinstance(items, dict) else items
             out = []

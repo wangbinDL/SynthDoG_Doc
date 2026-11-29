@@ -4,10 +4,11 @@ verbatim. Several articles per request (same instructions, shared overhead); eve
 article and articles with a missing / inconsistent answer are redone one by one.
 
   python3 news_edit.py --pool /data/synthdog-doc/content_v2/news_pool --out /data/synthdog-doc/content_v2 \
-      --langs hi,ar --n 2000 --batch 4 --workers 8
+      --langs hi,ar --n 2000 --batch 8 --cap 48
 Output: <out>/<lang>/news.jsonl (schema of content/<lang>/news.jsonl; _idx = line number in the pool file).
-Model: GPT-6.1-Sol through its paygo id (no per-account concurrency cap shared with other jobs; 10 requests / s per
-account, paced client-side with --rps). Raising --n later adds the next articles in priority order (resumable).
+Model: GPT-6.1-Sol as the mid key's route pool (llm.POOLS["sol"]); --cap is the requests in flight per route in this
+process (192 per route over all processes). A plain model id (e.g. the paygo id) is paced with --rps instead.
+Raising --n later adds the next articles in priority order (resumable).
 """
 import argparse
 import json
@@ -78,7 +79,8 @@ def record(lang, i, art, ans, meta, k):
                                              "photo_topic", "pull_quote", "brief")}
     obj["is_news"] = ans.get("is_news", True) is not False
     obj["body"] = [art["paras"][x] for x in keep] if keep else art["paras"]
-    obj.update({"_idx": i, "_lang": lang, "_model": meta.get("model"), "_usage": meta.get("usage"), "_batch": k,
+    obj.update({"_idx": i, "_lang": lang, "_model": meta.get("model"), "_route": meta.get("route"),
+                "_usage": meta.get("usage"), "_batch": k,
                 "_pool_id": art.get("id"), "url": art.get("url"), "domain": art.get("domain"), "date": art.get("date"),
                 "source_kind": "news", "src": art.get("src"), "orig_title": ""})
     return obj
@@ -138,15 +140,21 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--langs", required=True)
     ap.add_argument("--n", type=int, default=2100, help="articles per language (first n of the pool order)")
-    ap.add_argument("--batch", type=int, default=4)
-    ap.add_argument("--workers", type=int, default=8)
+    ap.add_argument("--batch", type=int, default=8)
+    ap.add_argument("--workers", type=int, default=0, help="threads (default: --cap x routes for a pool, else 8)")
+    ap.add_argument("--cap", type=int, default=48, help="requests in flight per route of the pool in this process")
     ap.add_argument("--n-lang", default="", help="per-language overrides of --n, e.g. zh-Hans=3000,ja=2600")
-    ap.add_argument("--model", default="gpt-6.1-sol-pretrain-paygo")
+    ap.add_argument("--model", default="pool:sol")
     ap.add_argument("--effort", default="low")
-    ap.add_argument("--key", default="main")
-    ap.add_argument("--rps", type=float, default=4.0, help="request pacing (the gateway limit is shared by all jobs)")
+    ap.add_argument("--key", default="mid")
+    ap.add_argument("--rps", type=float, default=4.0, help="request pacing of a plain model id (not a pool)")
     a = ap.parse_args()
-    llm.set_rate(a.model, a.rps)
+    if a.model.startswith("pool:"):
+        llm.set_pool_cap(a.model[5:], a.cap)
+        a.workers = a.workers or a.cap * len(llm.POOLS[a.model[5:]])
+    else:
+        llm.set_rate(a.model, a.rps)
+        a.workers = a.workers or 8
     n_lang = {k: int(v) for k, v in (x.split("=") for x in a.n_lang.split(",") if x)}
     jobs = []
     for lang in a.langs.split(","):

@@ -56,22 +56,31 @@ def excerpt(paras, cap=900):
 
 
 def one_lang(args):
-    lang, pool, legacy_corpus, local_prose, news_dir, exclude, out, n_prose, n_pdf_seeds, n_web_seeds, seed = args
+    lang, pool, legacy_corpus, local_prose, news_dir, exclude, out, n_prose, n_pdf_seeds, n_web_seeds, seed, \
+        sample, earlier = args
     rng = random.Random(f"{seed}|{lang}")
     bad = set(exclude)
     for fn in ("web.jsonl", "wiki.jsonl"):
         bad |= urls_of(Path(legacy_corpus) / lang / fn)
     bad |= urls_of(Path(local_prose) / f"{lang}.jsonl")
     bad |= urls_of(Path(news_dir) / f"{lang}.jsonl")
+    for cdir in earlier:            # an earlier library (content_v2): its seeds and book documents are not reused
+        bad |= urls_of(Path(cdir) / "seeds" / f"{lang}.jsonl")
+        bad |= urls_of(Path(cdir) / lang / "prose.jsonl")
+    if sample != "prose_sample.jsonl":   # the 200k run read the first rows of the original sample: exclude them by id
+        with open(Path(pool) / lang / "prose_sample.jsonl", encoding="utf-8") as fh:
+            for k, line in zip(range(LEGACY_PROSE_ROWS), fh):
+                d = json.loads(line)
+                bad |= {d.get("doc_id"), d.get("url")}
     st = {"legacy_excluded": len(bad)}
     # --- FinePDFs prose: rows past the 200k run's window, minus everything above
     prose_rows, n_seen = [], 0
-    f = Path(pool) / lang / "prose_sample.jsonl"
+    f = Path(pool) / lang / sample
     if f.exists():
         with open(f, encoding="utf-8") as fh:
             for k, line in enumerate(fh):
                 d = json.loads(line)
-                if k < LEGACY_PROSE_ROWS:
+                if k < LEGACY_PROSE_ROWS and sample == "prose_sample.jsonl":
                     bad.add(d.get("doc_id"))
                     bad.add(d.get("url"))
                     continue
@@ -135,13 +144,15 @@ def main():
     ap.add_argument("--web-seeds", type=int, default=1600)
     ap.add_argument("--procs", type=int, default=20)
     ap.add_argument("--seed", type=int, default=1129)
+    ap.add_argument("--sample", default="prose_sample.jsonl", help="FinePDFs prose sample file in <pool>/<lang>/")
+    ap.add_argument("--earlier", default="", help="earlier content libraries whose seeds / book documents are excluded")
     a = ap.parse_args()
     excl = set(Path(a.exclude).read_text(encoding="utf-8").split()) if Path(a.exclude).exists() else set()
     langs = a.langs.split(",")
     stats = {}
     with ProcessPoolExecutor(min(a.procs, len(langs))) as ex:
         jobs = [(lg, a.pool, a.legacy_corpus, a.local_prose, a.news, excl, a.out, a.prose, a.pdf_seeds, a.web_seeds,
-                 a.seed) for lg in langs]
+                 a.seed, a.sample, [x for x in a.earlier.split(",") if x]) for lg in langs]
         for lang, st in ex.map(one_lang, jobs):
             stats[lang] = st
             print(lang, json.dumps(st), flush=True)

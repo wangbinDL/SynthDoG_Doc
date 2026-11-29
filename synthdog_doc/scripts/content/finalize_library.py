@@ -9,8 +9,13 @@
              (10 marks)", shared by every exam of a language): a match in a body field, of >= 80 characters, or with a
              page of the real set excludes the document. Genre boilerplate fields (exam instructions, affiliations,
              references ...) are not compared.
+  3. waves : a large library is generated and rendered in waves (one content directory each). With --waves every unit
+             of this wave kept before it (in kind / index order) is a reference too, and with --prior so is every unit
+             of the earlier waves: a pack or story that would print a paragraph already printed elsewhere is excluded
+             by the same rule as an eval match, before planning, so no rendered page has to be dropped afterwards.
 
   python3 finalize_library.py --content /data/synthdog-doc/content_v2 --out exclude_eval.json --procs 20
+  python3 finalize_library.py --content <jfs>/content_2m/w02 --waves --prior <jfs>/content_2m/w01 --skip-prose --out ...
 """
 import argparse
 import json
@@ -38,13 +43,23 @@ def near(lsh, sigs, s, skip=None):
     return None
 
 
+def _units(r):
+    for key, s in A.strings(r):
+        if key in A.FURNITURE:
+            continue
+        for part in re.split(r"\n+", s):
+            t = A.norm(part)
+            if len(t) >= A.PARA_MIN:
+                yield key, t
+
+
 def lang_job(args):
-    lang, content, eval_dirs = args
+    lang, content, eval_dirs, prior, skip_prose, waves = args
     mh = MinHasher(64)
     st = {}
     # 1. prose paragraphs: keep the first occurrence in the language
     f = Path(content) / lang / "prose.jsonl"
-    rows = A.read_rows(f)
+    rows = [] if skip_prose else A.read_rows(f)
     lsh, sigs, dropped, kept = LSH(16), {}, 0, 0
     for r in sorted(rows, key=lambda r: r.get("_idx", 0)):
         for sct in r.get("sections") or []:
@@ -88,30 +103,48 @@ def lang_job(args):
                     key = f"{Path(ed).name}|{name}|{bi}"
                     sigs[key] = mh.signature(t)
                     lsh.add(key, sigs[key])
-    excl, released, examples = {}, {}, []
+    # 3. earlier waves: their units are references like the eval blocks
+    n_prior = 0
+    for pdir in prior:
+        for kind in KINDS:
+            for r in A.read_rows(Path(pdir) / lang / f"{kind}.jsonl"):
+                if kind == "news" and r.get("is_news") is False:
+                    continue
+                for _, t in _units(r):
+                    key = f"prior|{Path(pdir).name}|{kind}|{r.get('_idx')}|{n_prior}"
+                    sigs[key] = mh.signature(t)
+                    lsh.add(key, sigs[key])
+                    n_prior += 1
+    st["prior_units"] = n_prior
+    excl, released, examples, reason = {}, {}, [], {}
     for kind in KINDS:
-        for r in A.read_rows(Path(content) / lang / f"{kind}.jsonl"):
+        rows = A.read_rows(Path(content) / lang / f"{kind}.jsonl")
+        for r in sorted(rows, key=lambda r: r.get("_idx", 0)) if waves else rows:
             if kind == "news" and r.get("is_news") is False:
                 continue
-            hits = []
-            for key, s in A.strings(r):
-                if key in A.FURNITURE:
-                    continue
-                for part in re.split(r"\n+", s):
-                    t = A.norm(part)
-                    if len(t) >= A.PARA_MIN:
-                        c = near(lsh, sigs, mh.signature(t))
-                        if c:
-                            hits.append({"field": key, "chars": len(t), "eval_block": c, "text": t[:120]})
-            if not hits:
-                continue
-            if any(h["field"] not in HEADINGS or h["chars"] >= LONG or h["eval_block"].startswith("v1|") for h in hits):
+            hits, units = [], list(_units(r))
+            for key, t in units:
+                s = mh.signature(t)
+                c = near(lsh, sigs, s)
+                if c:
+                    hits.append({"field": key, "chars": len(t), "eval_block": c, "text": t[:120]})
+            if hits and any(h["field"] not in HEADINGS or h["chars"] >= LONG or h["eval_block"].startswith("v1|")
+                            for h in hits):
                 excl.setdefault(kind, []).append(r.get("_pid") or pid(lang, kind, r))
+                why = hits[0]["eval_block"].split("|", 1)[0]
+                reason[why] = reason.get(why, 0) + 1
                 if len(examples) < 6:
                     examples.append(dict(hits[0], kind=kind, idx=r.get("_idx")))
-            else:
+                continue
+            if hits:
                 released[kind] = released.get(kind, 0) + 1
+            if waves:                     # a kept unit is a reference for the rest of this wave
+                for j, (_, t) in enumerate(units):
+                    key = f"self|{kind}|{r.get('_idx')}|{j}"
+                    sigs[key] = mh.signature(t)
+                    lsh.add(key, sigs[key])
     st["eval_excluded"] = {k: len(v) for k, v in excl.items()}
+    st["excluded_by"] = reason
     st["eval_released_heading_only"] = released
     return lang, st, excl, examples
 
@@ -124,11 +157,16 @@ def main():
     ap.add_argument("--langs", default="en,zh-Hans,hi,es,ar,fr,bn,pt,id,ur,ru,de,ja,vi,ko,zh-Hant,tr,fa,th,it")
     ap.add_argument("--out", required=True)
     ap.add_argument("--procs", type=int, default=20)
+    ap.add_argument("--prior", default="", help="content directories of the earlier waves (comma separated)")
+    ap.add_argument("--skip-prose", action="store_true", help="the prose pool was deduplicated before the waves were cut")
+    ap.add_argument("--waves", action="store_true", help="wave mode: units of this wave are checked against each other")
     a = ap.parse_args()
     evals = [e for e in a.eval.split(",") if e]
+    prior = [p for p in a.prior.split(",") if p]
     ledger, stats = {"news": {}}, {}
     with ProcessPoolExecutor(a.procs) as ex:
-        for lang, st, excl, exs in ex.map(lang_job, [(lg, a.content, evals) for lg in a.langs.split(",")]):
+        for lang, st, excl, exs in ex.map(lang_job, [(lg, a.content, evals, prior, a.skip_prose, a.waves or bool(prior))
+                                                     for lg in a.langs.split(",")]):
             stats[lang] = dict(st, examples=exs)
             for kind, pids in excl.items():
                 if kind == "news":

@@ -11,13 +11,16 @@ Compared with the legacy packs (content_gen.py: 10-16 topics per kind cycled by 
   - stable pack id (_pid: language / kind / content hash) and provenance (_topic, _params, _seed_id, _seed_url, _model,
     _prompt_ver, _usage, _time).
 Models (bake-off 2026-11-28): paper -> DeepSeek-v4.1-Flash; exam, ppt, report, lesson, feature -> GPT-6.1-Sol (low).
-GPT-6.1-Sol is called through the paygo id (same model, no per-account concurrency cap shared with other jobs, an
-RPS limit of 10 instead, paced client-side); --paper-model switches paper to it while DeepSeek is unavailable.
+Both are called as route pools of the mid key (llm.POOLS: four Sol routes, one DeepSeek route); --sol-cap / --ds-cap
+are the requests in flight per route in this process, so N processes take 1/N of the per-route cap each (192 for a
+Sol route, 256 for DeepSeek). --paper-model switches paper to another model while DeepSeek is unavailable.
 Every answer is requested in JSON mode and checked against the structure the page builders need (check_pack); a pack
 that fails is regenerated (up to 3 attempts) and never written.
 
   python3 gen_packs.py --out /data/synthdog-doc/content_v2 --langs hi,ar \
       --counts paper=44,exam=38,ppt=14,report=33,lesson=38,feature=42
+  # one wave of the 2M library: job indices [100, 238) of each kind, seeds from the shared seed directory
+  python3 gen_packs.py --out <jfs>/content_2m/w01 --seeds <jfs>/content_2m/seeds --first 100 --counts paper=238,...
 Output: <out>/<lang>/<kind>.jsonl (schema of the legacy packs, so the page builders read them unchanged).
 """
 import argparse
@@ -38,14 +41,14 @@ from synthdog_doc import llm  # noqa: E402
 from synthdog_doc.langs import LANGS  # noqa: E402
 
 PROMPT_VER = "v2.2-20261129"
-SOL = "gpt-6.1-sol-pretrain-paygo"
-DEEPSEEK = "deepseek-v4.1-flash-pretrain"
+SOL = "pool:sol"
+DEEPSEEK = "pool:deepseek"
 MODEL = {"paper": (DEEPSEEK, None), "exam": (SOL, "low"), "ppt": (SOL, "low"), "report": (SOL, "low"),
          "lesson": (SOL, "low"), "feature": (SOL, "low")}
 # per-model request concurrency and request rate (paygo Sol: 10 requests / s per account, shared with news_edit.py)
-CONC = {SOL: 112, DEEPSEEK: 64}   # paper takes ~5 min per pack (DeepSeek reasoning) or ~4 min (Sol)
+CONC = {SOL: 4 * 48, DEEPSEEK: 64}   # requests in flight per process (set from --sol-cap / --ds-cap in main)
 FALLBACK = {DEEPSEEK: (SOL, "low")}       # used for a pack whose model is unavailable (HTTP 503 / offline)
-RPS = {SOL: 2.5, DEEPSEEK: 1.5}   # all jobs together stay under the 10 req/s account limit (news_edit: 3.5)
+RPS = {"gpt-6.1-sol-pretrain-paygo": 2.5, "deepseek-v4.1-flash-pretrain": 1.5}   # paced ids (main key, 10 req/s)
 ATTEMPTS = 3
 _down = {}                                # model -> time until which it is treated as unavailable
 
@@ -240,13 +243,13 @@ SEED_PREF = {"paper": "finepdfs", "report": "finepdfs", "lesson": "finepdfs", "e
              "feature": "fineweb2"}
 
 
-def job_list(out, lang, counts, seed):
+def job_list(out, lang, counts, seed, seeds_dir=None):
     """Deterministic jobs for one language: (kind, idx, prompt, provenance). Job (kind, i) does not depend on the
     counts: its topic / structure / names come from its own rng, and seeds are dealt without replacement from a fixed
     shuffled order of the preferred source, kind k of the m kinds sharing a source taking positions k, k + m, ..."""
     L = LANGS[lang]
     ctx = dict(lname=L.name, native=L.native, countries=", ".join(L.countries))
-    seeds = [json.loads(x) for x in open(Path(out) / "seeds" / f"{lang}.jsonl", encoding="utf-8")]
+    seeds = [json.loads(x) for x in open(Path(seeds_dir or Path(out) / "seeds") / f"{lang}.jsonl", encoding="utf-8")]
     kinds = ("paper", "exam", "ppt", "report", "lesson", "feature")
     by_src = {}
     for src in ("finepdfs", "fineweb2"):
@@ -419,7 +422,7 @@ def work(out, lang, kind, idx, prompt, prov, key):
     if problems:
         raise ValueError(f"rejected after {ATTEMPTS} attempts: {problems}")
     obj.update(prov)
-    obj.update({"_idx": idx, "_lang": lang, "_model": meta.get("model"), "_usage": meta.get("usage"),
+    obj.update({"_idx": idx, "_lang": lang, "_model": meta.get("model"), "_route": meta.get("route"), "_usage": meta.get("usage"),
                 "_attempts": attempt + 1, "_time": time.strftime("%Y-%m-%dT%H:%M:%S"), "_pid": pid(lang, kind, obj)})
     if fixes:
         obj["_repairs"] = fixes
@@ -435,7 +438,11 @@ def main():
     ap.add_argument("--langs", required=True)
     ap.add_argument("--counts", default="paper=44,exam=38,ppt=14,report=33,lesson=38,feature=42")
     ap.add_argument("--seed", type=int, default=1129)
-    ap.add_argument("--key", default="main")
+    ap.add_argument("--key", default="mid")
+    ap.add_argument("--first", type=int, default=0, help="skip job indices below this (one wave of a large library)")
+    ap.add_argument("--seeds", default=None, help="seed directory (default <out>/seeds)")
+    ap.add_argument("--sol-cap", type=int, default=48, help="requests in flight per Sol route in this process")
+    ap.add_argument("--ds-cap", type=int, default=64, help="requests in flight on the DeepSeek route in this process")
     ap.add_argument("--paper-model", default=None, help="override the paper model (e.g. the Sol id while DeepSeek is down)")
     ap.add_argument("--dry", action="store_true", help="print one prompt per kind and exit")
     a = ap.parse_args()
@@ -445,6 +452,11 @@ def main():
         _sems.setdefault(a.paper_model, threading.Semaphore(CONC[a.paper_model]))
     for m, r in RPS.items():
         llm.set_rate(m, r)
+    llm.set_pool_cap("sol", a.sol_cap)
+    llm.set_pool_cap("deepseek", a.ds_cap)
+    CONC[SOL], CONC[DEEPSEEK] = a.sol_cap * len(llm.POOLS["sol"]), a.ds_cap * len(llm.POOLS["deepseek"])
+    for m in (SOL, DEEPSEEK):
+        _sems[m] = threading.Semaphore(CONC[m])
     counts = {k: int(v) for k, v in (x.split("=") for x in a.counts.split(","))}
     jobs = []
     for lang in a.langs.split(","):
@@ -454,8 +466,8 @@ def main():
             p = Path(a.out) / lang / f"{kind}.jsonl"
             if p.exists():
                 done |= {(kind, json.loads(x)["_idx"]) for x in open(p, encoding="utf-8") if x.strip()}
-        for kind, i, prompt, prov in job_list(a.out, lang, counts, a.seed):
-            if (kind, i) not in done:
+        for kind, i, prompt, prov in job_list(a.out, lang, counts, a.seed, a.seeds):
+            if i >= a.first and (kind, i) not in done:
                 jobs.append((lang, kind, i, prompt, prov))
     if a.dry:
         seen = set()

@@ -146,10 +146,88 @@ def is_claude(model):
     return model.startswith("claude") or "opus" in model or "fable" in model or "sonnet" in model
 
 
+# Route pools of the mid key (measured 2026-11-29, /data/synthdog-doc/scale-2m): the four Sol routes add up almost
+# linearly (~240 packs / min each at 192 requests in flight); one route answers HTTP 429 "service capacity limit" at
+# 256. Call a pool as model="pool:<name>"; each process caps the requests in flight per route (set_pool_cap).
+POOLS = {"sol": ["Midtrain-gpt-6.1-sol", "gpt-6.1-sol-midstemuyufan", "gpt-6.1-sol:mindracode-azure-eastus2",
+                 "gpt-6.1-sol-chenyuyang-zaoti"],
+         "deepseek": ["deepseek-v4.1-flash-zaoti"]}
+POOL_MAX_SECS = {"sol": 300, "deepseek": 600}   # whole-request limit (timeout= only bounds the gap between bytes)
+_POOL = {}   # pool -> [Condition, {route: [in flight, cap, cooldown until]}]
+
+
+def set_pool_cap(pool, cap):
+    """Requests in flight per route of a pool in this process. With several processes give each its share of the
+    per-route cap (192 for Sol); a paused route's share is never moved to the other routes (that pushes them into
+    the capacity 429)."""
+    _POOL[pool] = [threading.Condition(), {r: [0, cap, 0.0] for r in POOLS[pool]}]
+
+
+def _acquire(pool, avoid=()):
+    if pool not in _POOL:
+        set_pool_cap(pool, 32)
+    cv, routes = _POOL[pool]
+    with cv:
+        while True:
+            now = time.time()
+            free = [r for r, (n, c, cd) in routes.items() if n < c and cd <= now]
+            pick = [r for r in free if r not in avoid] or free
+            if pick:
+                r = min(pick, key=lambda x: (routes[x][0] / routes[x][1], random.random()))
+                routes[r][0] += 1
+                return r
+            cv.wait(1.0)
+
+
+def _release(pool, route, cooldown=0.0):
+    cv, routes = _POOL[pool]
+    with cv:
+        routes[route][0] -= 1
+        if cooldown:
+            routes[route][2] = max(routes[route][2], time.time() + cooldown)
+        cv.notify_all()
+
+
+def _call_pool(pool, prompt, images, system, max_tokens, effort, key, timeout, retries, temperature, json_mode):
+    """One request on the least loaded route of a pool. HTTP 503 / connection errors / timeouts and Azure content-filter
+    refusals are retried on another route; a capacity 429 also rests that route for 20 s."""
+    k, base = key_and_base(key)
+    last, tried = None, []
+    for attempt in range(max(retries, 1)):
+        route = _acquire(pool, avoid=tried[-1:])
+        cooldown = 0.0
+        try:
+            if is_claude(route):
+                text, meta = _claude(base, k, route, prompt, images, system, max_tokens, effort, timeout, temperature)
+            else:
+                text, meta = _openai(base, k, route, prompt, images, system, max_tokens, effort, timeout, temperature,
+                                     json_mode, max_secs=POOL_MAX_SECS.get(pool))
+            meta["route"] = route
+            return text, meta
+        except urllib.error.HTTPError as e:
+            body = e.read().decode("utf-8", "replace")[:400]
+            last = f"HTTP {e.code} on {route}: {body}"
+            if e.code == 429:
+                cooldown = 20.0
+            elif e.code in (401, 403, 404) or (e.code == 400 and "content manag" not in body):
+                raise RuntimeError(f"pool:{pool} failed: {last}") from None
+        except Exception as e:  # noqa: BLE001
+            last = f"{route}: {e!r}"
+        finally:
+            _release(pool, route, cooldown)
+        tried.append(route)
+        time.sleep(min(30, 2 * 2 ** attempt + random.random() * 2))
+    raise RuntimeError(f"pool:{pool} failed: {last}")
+
+
 def call(model, prompt, images=(), system=None, max_tokens=8000, effort=None, key="main",
          timeout=900, retries=4, temperature=None, json_mode=False):
     """Return (text, meta). images: list of file paths (sent in order before the prompt text).
-    json_mode: ask an OpenAI-protocol model for a syntactically valid JSON object (response_format json_object)."""
+    json_mode: ask an OpenAI-protocol model for a syntactically valid JSON object (response_format json_object).
+    model="pool:<name>" spreads requests over the routes of POOLS[name]; meta["route"] says which one answered."""
+    if model.startswith("pool:"):
+        return _call_pool(model[5:], prompt, images, system, max_tokens, effort, key, timeout, retries, temperature,
+                          json_mode)
     k, base = key_and_base(key)
     last = None
     attempt = rate_waits = 0
@@ -219,7 +297,8 @@ def _claude(base, k, model, prompt, images, system, max_tokens, effort, timeout,
     return text, {"model": seen or model, "stop": stop, "usage": usage}
 
 
-def _openai(base, k, model, prompt, images, system, max_tokens, effort, timeout, temperature, json_mode=False):
+def _openai(base, k, model, prompt, images, system, max_tokens, effort, timeout, temperature, json_mode=False,
+            max_secs=None):
     msgs = []
     if system:
         msgs.append({"role": "system", "content": system})
@@ -246,8 +325,11 @@ def _openai(base, k, model, prompt, images, system, max_tokens, effort, timeout,
                                  headers={"content-type": "application/json", "authorization": f"Bearer {k}",
                                           "accept": "text/event-stream", "x-fr-strict": "1"})
     chunks, stop, usage, seen = [], None, {}, None
+    end = time.time() + max_secs if max_secs else None
     with OPENER.open(req, timeout=timeout) as r:
         for p in _sse(r):
+            if end and time.time() > end:
+                raise TimeoutError(f"stream still running after {max_secs} s")
             if p == "[DONE]" or not p:
                 continue
             ev = json.loads(p)
