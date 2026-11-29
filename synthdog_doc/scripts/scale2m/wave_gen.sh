@@ -31,16 +31,12 @@ fi
 touch $C/_gen_started                                       # wave_roll.py refuses to roll into this wave from now on
 echo "START $(date) wave $W gen ${GEN_ARGS[*]} news_n $NEWS_N phase $PHASE assets $SDD_ASSET_DIR host $(hostname) user $(id -un)"
 
-# gate: every language must have non-empty output for every kind of the phase (a silent default once skipped half)
-cover() {
-  $PY - "$C" "$LANGS" "$@" <<'PYEOF'
-import sys
-from pathlib import Path
-c, langs, kinds = Path(sys.argv[1]), sys.argv[2].split(","), sys.argv[3:]
-miss = [f"{lg}/{k}" for lg in langs for k in kinds if not (c / lg / f"{k}.jsonl").exists() or (c / lg / f"{k}.jsonl").stat().st_size == 0]
-print("COVERAGE_OK" if not miss else f"COVERAGE_FAIL {len(miss)} missing: {miss[:12]}")
-sys.exit(1 if miss else 0)
-PYEOF
+# every process of a phase must exit 0, and the phase's own output must be there (gen_check.py: a rolled wave's files
+# are pre-filled with carried rows, so a non-empty file proves nothing)
+waitall() {
+  local bad=0 p
+  for p in "$@"; do wait $p || { echo "PROCESS_FAILED pid $p rc $?"; bad=1; }; done
+  return $bad
 }
 
 if [ "$PHASE" = 1 ] || [ "$PHASE" = all ]; then
@@ -54,9 +50,10 @@ if [ "$PHASE" = 1 ] || [ "$PHASE" = all ]; then
     pids+=($!)
   done
   echo "phase 1 pids ${pids[*]}"
-  wait "${pids[@]}"
+  waitall "${pids[@]}"; ok=$?
   echo "PHASE1_DONE $(date)"; grep -h "GEN_PACKS_DONE\|NEWS_EDIT_DONE" $LOGD/packs_*.log $LOGD/news_*.log
-  cover paper exam ppt report lesson feature news || exit 4
+  $PY scripts/scale2m/gen_check.py --content $C --phase 1 --langs $LANGS || exit 4
+  [ $ok = 0 ] || exit 4
 fi
 
 if [ "$PHASE" = 2 ] || [ "$PHASE" = all ]; then
@@ -75,9 +72,10 @@ if [ "$PHASE" = 2 ] || [ "$PHASE" = all ]; then
       >> $LOGD/photos_ppt.log 2>&1 &
   pids+=($!)
   echo "phase 2 pids ${pids[*]}"
-  wait "${pids[@]}"
+  waitall "${pids[@]}"; ok=$?
   echo "PHASE2_DONE $(date)"; tail -qn 1 $LOGD/enrich_*.log $LOGD/photos_*.log
-  cover paper_x report_x news_photos feature_photos lesson_photos ppt_photos || exit 5
+  $PY scripts/scale2m/gen_check.py --content $C --phase 2 --langs $LANGS || exit 5
+  [ $ok = 0 ] || exit 5
 fi
 [ "$PHASE" = 1 ] || touch $C/_gen_done
 echo "WAVE_GEN_DONE $W $(date)"

@@ -106,7 +106,7 @@ def _exam_rebuild(r, slots, n0, n_repaired=0):
     secs = [x for x in secs if x["questions"]]
     n1 = sum(len(x["questions"]) for x in secs)
     was = r.get("_qdedup") or {}
-    n_gen = was.get("orig") or ((was["kept"] + was["removed"] - was["repaired"]) if was else n0)
+    n_gen = was.get("orig") or ((was.get("kept", n0) + was.get("removed", 0) - was.get("repaired", 0)) if was else n0)
     if n1 < max(Q_MIN, Q_KEEP * n_gen):
         return None
     if n1 == n0 and not n_repaired:
@@ -156,6 +156,16 @@ def _repair(lang, r, removed, key="mid"):
         out.append(dict(q, **{k: a[k] for k in keep if k in a and k != "marks"}, has_figure=False,
                             figure_kind="none", _repaired=True) if ok else None)
     return out
+
+
+def _exam_base(f):
+    """Exams of a wave as generated: <f>.orig (written before the first rewrite) plus rows appended to f after it."""
+    orig = f.with_suffix(".jsonl.orig")
+    if not orig.exists():
+        return A.read_rows(f)
+    rows = A.read_rows(orig)
+    have = {r.get("_idx") for r in rows}
+    return rows + [r for r in A.read_rows(f) if r.get("_idx") not in have]
 
 
 def lang_job(args):
@@ -244,13 +254,31 @@ def lang_job(args):
         if kind == "exam":
             cleaned = {}
         src = Path(content) / lang / f"{kind}.jsonl"
-        if kind == "exam" and waves and src.with_suffix(".jsonl.orig").exists():
-            src = src.with_suffix(".jsonl.orig")      # a rerun starts from the exams as they were before this pass
-        rows = A.read_rows(src)
+        if kind == "exam" and waves:
+            rows = _exam_base(src)                    # a rerun starts from the exams as they were before this pass
+        else:
+            rows = A.read_rows(src)
         for r in sorted(rows, key=lambda r: r.get("_idx", 0)) if waves else rows:
             if kind == "news" and r.get("is_news") is False:
                 continue
             if kind == "exam" and waves:      # exams: by question, not by pack (see _exam_split / _repair)
+                shell = dict(r, sections=[{k: v for k, v in sec.items() if k != "questions"}
+                                          for sec in r.get("sections") or []])
+                ev = []
+                for key, t in _units(shell):            # the rest of the exam: eval sets only (headings repeat)
+                    c = near(lsh, sigs, mh.signature(t))
+                    if c:
+                        ev.append({"field": key, "chars": len(t), "eval_block": c, "text": t[:120]})
+                bad = [h for h in ev if h["field"] not in HEADINGS or h["chars"] >= LONG or h["eval_block"].startswith("v1|")]
+                if bad:
+                    excl.setdefault("exam", []).append(r.get("_pid") or pid(lang, "exam", r))
+                    why = bad[0]["eval_block"].split("|", 1)[0]
+                    reason[why] = reason.get(why, 0) + 1
+                    if len(examples) < 6:
+                        examples.append(dict(bad[0], kind=kind, idx=r.get("_idx")))
+                    continue
+                if ev:
+                    released[kind] = released.get(kind, 0) + 1
                 slots, removed = _exam_split(r, match)
                 n0 = sum(len(row) for row in slots)
                 qtot["exams"] = qtot.get("exams", 0) + 1
@@ -317,11 +345,12 @@ def lang_job(args):
                         dlsh.add(key, dsigs[key])
                 qtot["repaired"] = qtot.get("repaired", 0) + n_rep
                 _exam_done(r, slots, n0, n_rep)
-        if kind == "exam" and cleaned:                 # exams that lost repeated questions: rewrite the wave's file
-            f = Path(content) / lang / "exam.jsonl"
+        f = Path(content) / lang / "exam.jsonl"
+        if kind == "exam" and (cleaned or f.with_suffix(".jsonl.orig").exists()):   # rewrite the wave's file
+            base = _exam_base(f)
             if not f.with_suffix(".jsonl.orig").exists():
                 shutil.copy2(f, f.with_suffix(".jsonl.orig"))
-            rows = [cleaned.get(x.get("_idx"), x) for x in A.read_rows(f.with_suffix(".jsonl.orig"))]
+            rows = [cleaned.get(x.get("_idx"), x) for x in base]
             tmp = f.with_suffix(".jsonl.tmp")
             tmp.write_text("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in rows), encoding="utf-8")
             tmp.replace(f)

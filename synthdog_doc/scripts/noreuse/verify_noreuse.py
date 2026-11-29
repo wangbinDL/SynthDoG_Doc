@@ -19,6 +19,7 @@ import collections
 import glob
 import hashlib
 import json
+import os
 import re
 import unicodedata
 from concurrent.futures import ProcessPoolExecutor
@@ -39,22 +40,38 @@ def fp(t):
     return hashlib.blake2b(t.encode("utf-8"), digest_size=8).hexdigest()
 
 
+EVAL_LONG = 80        # an eval paragraph printed verbatim at >= 80 characters blocks a wave (wave_gate.py); shorter
+_EV = None            # ones are mostly exam rubrics / headings that finalize lets through on purpose: reported
+
+
+def _eval_fps():
+    global _EV
+    if _EV is None:
+        p = os.environ.get("VERIFY_EVAL_FP")
+        _EV = json.loads(open(p, encoding="utf-8").read()) if p else {}
+    return _EV
+
+
 def scan(args):
     wave, path, root_name = args
+    ev = _eval_fps()
     out = []
     for r in pq.read_table(path, columns=["name", "doc_type", "lang", "odb", "meta"]).to_pylist():
         odb, meta = json.loads(r["odb"]), json.loads(r["meta"])
-        longs, shorts = [], []
+        longs, shorts, evh = [], [], []
         for b in odb["layout_dets"]:
             if b["category_type"] in BODY_SKIP:
                 continue
             t = norm(b.get("text") or "")
             if len(t) >= 40:
-                longs.append(fp(t))
+                f = fp(t)
+                longs.append(f)
+                if f in ev:
+                    evh.append({"chars": len(t), "set": ev[f], "cat": b["category_type"], "text": t[:100]})
             elif len(t) >= 12:
                 shorts.append(fp(t))
         out.append({"name": r["name"], "type": r["doc_type"], "lang": r["lang"], "shard": wave + Path(path).stem, "root": root_name,
-                    "long": longs, "short": shorts, "stream": meta.get("stream") or {}})
+                    "long": longs, "short": shorts, "stream": meta.get("stream") or {}, "eval": evh})
     return out
 
 
@@ -74,6 +91,17 @@ def main():
     a = ap.parse_args()
     roots, plans = a.root.split(","), a.plan.split(",")
     tag = (lambda i: f"{i}:") if len(roots) > 1 else (lambda i: "")
+    ev = {}                                   # eval paragraph fingerprints -> eval set, read by the scan workers
+    for ed in (x for x in a.eval.split(",") if x):
+        g = Path(ed) / "omnidocbench_gt.json"
+        for page in json.loads(g.read_text(encoding="utf-8")) if g.exists() else []:
+            for b in page.get("layout_dets") or []:
+                t = norm(b.get("text") or "")
+                if len(t) >= 40:
+                    ev.setdefault(fp(t), Path(ed).name)
+    evf = Path(a.out).with_name(Path(a.out).name + ".evalfp.json")
+    evf.write_text(json.dumps(ev), encoding="utf-8")
+    os.environ["VERIFY_EVAL_FP"] = str(evf)
     plan, files, story_key = {}, [], {}
     for i, (root, pf) in enumerate(zip(roots, plans)):
         for c in (json.loads(x) for x in open(pf, encoding="utf-8") if x.strip()):
@@ -94,26 +122,19 @@ def main():
         w = p["shard"].split(":", 1)[0] if ":" in p["shard"] else "_"
         by_lang.setdefault(w, collections.Counter())[p["lang"]] += 1
     rep["pages_by_lang"] = {w: dict(c) for w, c in by_lang.items()}
-    ev = set()
-    for ed in (x for x in a.eval.split(",") if x):
-        g = Path(ed) / "omnidocbench_gt.json"
-        for page in json.loads(g.read_text(encoding="utf-8")) if g.exists() else []:
-            for b in page.get("layout_dets") or []:
-                t = norm(b.get("text") or "")
-                if len(t) >= 40:
-                    ev.add(fp(t))
-    hits, hit_pages = collections.Counter(), {}
+    evf.unlink()
+    hits, short_hits, examples = collections.Counter(), collections.Counter(), {}
     for p in pages:
-        n = sum(1 for h in p["long"] if h in ev)
-        if n:
-            w = p["shard"].split(":", 1)[0] if ":" in p["shard"] else "_"
-            hits[w] += n
-            hit_pages.setdefault(w, [])
-            if len(hit_pages[w]) < 10:
-                hit_pages[w].append(p["name"])
+        w = p["shard"].split(":", 1)[0] if ":" in p["shard"] else "_"
+        for h in p["eval"]:
+            (hits if h["chars"] >= EVAL_LONG else short_hits)[w] += 1
+            ex = examples.setdefault(w, [])
+            if len(ex) < 12 and (h["chars"] >= EVAL_LONG or len(ex) < 6):
+                ex.append(dict(h, page=p["name"]))
     rep["eval_paragraphs"] = len(ev)
-    rep["eval_hits"] = {w: hits.get(w, 0) for w in rep["pages_by_lang"]}
-    rep["eval_hit_pages"] = hit_pages
+    rep["eval_hits"] = {w: hits.get(w, 0) for w in rep["pages_by_lang"]}            # >= EVAL_LONG characters
+    rep["eval_hits_short"] = {w: short_hits.get(w, 0) for w in rep["pages_by_lang"]}
+    rep["eval_hit_examples"] = examples
     # 1. completeness
     by_chunk = collections.Counter(p["shard"] for p in pages)
     rep["missing_chunks"] = sorted(set(plan) - set(by_chunk))

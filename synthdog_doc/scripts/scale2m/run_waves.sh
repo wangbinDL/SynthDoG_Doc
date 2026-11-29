@@ -10,6 +10,7 @@
 #      INJECT=1   canary failure injection: 2nd wave -- KILL one render part mid-way, rerun it; 3rd wave -- move two
 #                 shards away after rendering: the gate must block; re-render: the gate must pass
 #      PAUSE=1    wait for $RES/GO_<wave> after each roll (inspect $RES/roll_<wave>/ first)
+#      PAGES      pages per language x document type of a wave (default 111: ~20k pages per wave)
 #      ROOTS_BEFORE, PRIOR_BASE, PRINTED_BASE, PRINTED_PREV: the waves rendered before this run (default: rehearsal)
 set -u
 RUN=${1:?run}; P=${2:?previous wave}; shift 2; WAVES=("$@")
@@ -36,16 +37,22 @@ submit() {   # submit <worker> <job>; job body on stdin
   local w=$1 j=$2
   mkdir -p $Q/$w/todo $Q/$w/done
   rm -f $Q/$w/done/$j.rc $Q/$w/done/$j.log $Q/$w/done/$j.sh
-  { echo "#!/bin/bash"; echo "set -u -o pipefail"
+  { echo "#!/bin/bash"; echo "set -e -u -o pipefail"
     echo "export RUN=$RUN ASSET=$J/assets_2m_full SDD_ASSET_DIR=$J/assets_2m_full"; echo "cd $CODE"; cat; } \
     > $Q/$w/todo/.$j.tmp && mv $Q/$w/todo/.$j.tmp $Q/$w/todo/$j.sh
   log "SUBMIT $w $j"
 }
 waitjob() {  # waitjob <worker> <job>: its rc (99: the worker's heartbeat is older than 5 minutes)
   local w=$1 j=$2 hb rc
+  local stale=0
   while [ ! -e $Q/$w/done/$j.rc ]; do
-    hb=$(cat $Q/$w/HEARTBEAT 2>/dev/null || echo 0)
-    if [ $(( $(date +%s) - ${hb:-0} )) -gt 300 ]; then log "WORKER_LOST $w during $j"; return 99; fi
+    hb=$(cat $Q/$w/HEARTBEAT 2>/dev/null || true)
+    if [ -n "$hb" ] && [ $(( $(date +%s) - hb )) -gt 300 ]; then
+      stale=$((stale + 1))                  # two stale reads in a row (an unreadable file is not counted)
+      [ $stale -ge 2 ] && { log "WORKER_LOST $w during $j"; return 99; }
+    else
+      stale=0
+    fi
     sleep 15
   done
   sleep 1
@@ -72,7 +79,7 @@ render_all() {   # render_all <wave> [inject kill]: one part per worker, a faile
   done
   if [ "${2:-}" = kill ] && [ $N -gt 1 ]; then
     sleep ${KILL_AFTER:-150}
-    touch $Q/${WK[1]}/KILL
+    echo render_${W}_1 > $Q/${WK[1]}/KILL          # the worker kills that job only
     log "INJECT KILL render part 1 of $W on ${WK[1]}"
     waitjob ${WK[1]} render_${W}_1
     rc=$?
@@ -103,7 +110,7 @@ mv $RES/verify_$W.json.tmp $RES/verify_$W.json
 $PY scripts/scale2m/wave_gate.py --verify $RES/verify_$W.json --wave "$T:" --plan $C/$W/_plan.jsonl \\
     --stats $C/$W/_exclude.stats.json | tee $RES/gate_$W.json
 EOF
-  waitjob $G $j
+  waitjob $G $j                              # 0 pass, 1 blocked, 2 verify failed, 3 gate failed, 97/99 worker
 }
 
 log "RUN_START $RUN prev $P waves ${WAVES[*]} workers ${WK[*]} inject ${INJECT:-0}"
@@ -125,7 +132,7 @@ for i in "${!WAVES[@]}"; do
   log "WAVE_START $W (prev $P)"
   run1 $G roll_$W <<EOF || die "roll $W"
 $PY -u scripts/scale2m/wave_roll.py --root $C --prev $P --next $W --printed $PRINTED_PREV --printed-key $P \\
-    --state $RES/roll_state.json --news-pools ${NEWS_POOLS:-news_pool}
+    --state $RES/roll_state.json --news-pools ${NEWS_POOLS:-news_pool} --plan-pages ${PAGES:-111}
 mkdir -p $RES/roll_$W && cp $C/$W/_roll.json $C/$W/_wave.json $C/$W/_ranges.json $RES/roll_$W/
 EOF
   if [ -n "${PAUSE:-}" ]; then
@@ -138,7 +145,7 @@ bash $S/wave_gen.sh $W 0 all
 EOF
   run1 $G plan_$W <<EOF || die "plan $W"
 export PRINTED=$PRINTED_ALL REPAIR=1 SKIP_PROSE=1
-bash $S/wave_plan.sh $W $PRIOR
+bash $S/wave_plan.sh $W $PRIOR ${PAGES:-111}
 mkdir -p $RES/plan_$W && cp $C/$W/_exclude.stats.json $C/$W/_plan.summary.json $RES/plan_$W/
 EOF
   render_all $W $([ -n "${INJECT:-}" ] && [ $i = 1 ] && echo kill) || die "render $W"
@@ -147,11 +154,13 @@ EOF
   if [ -n "${INJECT:-}" ] && [ $i = 2 ]; then
     run1 $G inject_$W <<EOF || die "inject $W"
 mkdir -p $OUT/$W/_quarantine
-ls $OUT/$W/shards | grep '\.parquet$' | sort | head -n 2 | while read f; do mv $OUT/$W/shards/\$f $OUT/$W/_quarantine/ && echo "MOVED \$f"; done
+files=\$(ls $OUT/$W/shards | grep '\.parquet$' | sort | head -n 2 || true)
+for f in \$files; do mv $OUT/$W/shards/\$f $OUT/$W/_quarantine/; echo "MOVED \$f"; done
+[ -n "\$files" ]
 EOF
     log "INJECT moved two shards of $W away: the gate must block"
     verify_gate $W $T lost; rc=$?
-    [ $rc = 1 ] || die "gate of $W did not block with two shards missing (rc $rc)"
+    [ $rc = 1 ] && grep -q empty_chunks $RES/gate_$W.json || die "gate of $W did not block on the two missing shards (rc $rc)"
     log "INJECT gate blocked as expected: $(cat $RES/gate_$W.json | head -c 400)"
     render_all $W || die "re-render $W"
   fi

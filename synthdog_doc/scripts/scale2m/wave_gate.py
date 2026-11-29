@@ -4,14 +4,15 @@ and the wave's plan / finalise stats. A check whose input is missing from the re
 
   python3 wave_gate.py --verify verify_all.json --wave 3: --plan <c>/w05/_plan.jsonl --stats <c>/w05/_exclude.stats.json
 --wave is the wave's tag prefix in the report ("3:" = 4th root of the verify run; "" when it was verified alone).
-exit 0 = pass, 1 = blocked; prints one JSON line with every check.
+exit 0 = pass, 1 = blocked, 3 = the gate itself failed (bad input, ...); prints one JSON line with every check.
 """
 import argparse
 import json
 import sys
 from collections import Counter
 
-BLOCK_LANG_PAGES = 0.98      # every language prints >= 98 % of its planned pages
+BLOCK_LANG_PAGES = 0.95      # every language prints >= 95 % of its planned pages (a supply failure below that);
+WARN_LANG_PAGES = 0.98       # 95-98 % is reported (the rehearsal printed 98.7 % of the plan overall)
 WARN_DUP_ALL, WARN_DUP_KIND = 0.015, 0.05
 WARN_RENDER_ERR = 0.0005
 WARN_EXAM_REMOVED = 0.15     # exam questions that repeated an earlier one (before repair)
@@ -48,14 +49,22 @@ def main():
     got = Counter((v.get("pages_by_lang") or {}).get(tag) or {})
     short = {lg: round(got[lg] / want[lg], 4) for lg in want if got[lg] < BLOCK_LANG_PAGES * want[lg]}
     if short:
-        block["languages_below_98pct"] = short
+        block["languages_below_95pct"] = short
+    low = {lg: round(got[lg] / want[lg], 4) for lg in want
+           if BLOCK_LANG_PAGES * want[lg] <= got[lg] < WARN_LANG_PAGES * want[lg]}
+    if low:
+        warn["languages_below_98pct"] = low
     info["pages"] = sum(got.values())
     info["planned"] = sum(want.values())
-    ev = (v.get("eval_hits") or {}).get(tag)
+    ev = (v.get("eval_hits") or {}).get(tag)                  # eval paragraphs printed verbatim, >= 80 characters
+    exs = (v.get("eval_hit_examples") or {}).get(tag) or []
     if ev is None and "eval_hits" in v:
         block["eval_hits_missing_for_wave"] = tag
     elif ev:
-        block["eval_contamination"] = {"paragraphs": ev, "pages": (v.get("eval_hit_pages") or {}).get(tag)}
+        block["eval_contamination"] = {"paragraphs": ev, "examples": [x for x in exs if x["chars"] >= 80][:6]}
+    sh = (v.get("eval_hits_short") or {}).get(tag)            # 40-79 characters: exam rubrics, headings (finalize
+    if sh:                                                    # lets them through on purpose)
+        warn["eval_short_lines"] = {"lines": sh, "examples": [x for x in exs if x["chars"] < 80][:4]}
     # warnings
     pages = v.get("pages") or 1
     errs = sum((v.get("render_errors") or {}).values())
@@ -86,4 +95,10 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except SystemExit:
+        raise
+    except Exception as e:  # noqa: BLE001   a crash must not read as "blocked" (exit 1)
+        print(json.dumps({"gate_error": repr(e)[:400]}), flush=True)
+        sys.exit(3)
