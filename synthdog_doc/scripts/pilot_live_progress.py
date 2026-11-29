@@ -1,5 +1,6 @@
 """Project observed pilot job states without equating steps with acceptance."""
 import datetime
+import re
 
 ARMS = {'A_real_synth': 'a', 'B_synth': 'b', 'C_synth_elements': 'c'}
 
@@ -13,6 +14,15 @@ def failed(task):
 def accepted(task, status):
     return (task.get('artifact_status') == status and
             str(task.get('business_exit')) == '0' and str(task.get('client_exit')) == '0')
+
+
+def latest_attempt(tasks, name):
+    attempts = [(0, tasks.get(name, {}))]
+    for key, task in tasks.items():
+        match = re.fullmatch(re.escape(name) + r'_retry([1-9][0-9]*)', key)
+        if match:
+            attempts.append((int(match.group(1)), task))
+    return max(attempts, key=lambda item: item[0])[1]
 
 
 def arm_status(tasks, letter):
@@ -55,13 +65,22 @@ def arm_status(tasks, letter):
         return '训练已提交，等待整机卡位'
     if letter == 'a' and 'remix_full' in tasks:
         remix = tasks['remix_full']
-        verification = tasks.get('accept_remixed_recipe', {})
-        if failed(remix) or failed(verification):
+        verification = latest_attempt(tasks, 'accept_remixed_recipe')
+        if failed(remix):
             return '数据顺序处理未成功，正在核查'
+        if failed(verification):
+            return '最终数据验收任务未成功，正在核查'
+        verification_phase = (verification.get('platform') or {}).get('phase')
         if accepted(verification, 'training_ready'):
+            if verification_phase != 'Succeeded':
+                return '数据验收产物已生成，等待任务终态核对'
             return '数据与读取顺序已验收，准备提交训练'
         if remix.get('artifact_status') == 'frozen':
-            return '样本重排已完成，正在核验最终文件与读取顺序'
+            if verification_phase == 'Running':
+                return '样本重排已完成，正在核验最终文件与读取顺序'
+            if verification_phase in ('Pending', 'Starting', 'Queued') or verification.get('tmux_alive'):
+                return '样本重排已完成，最终验收等待 CPU 资源'
+            return '样本重排已完成，等待最终数据验收'
         progress = remix.get('progress') or {}
         if progress.get('stage') == 'permuting_fragments':
             return f"打乱训练样本顺序：{progress['done']:,} / {progress['total']:,} 个源分片"

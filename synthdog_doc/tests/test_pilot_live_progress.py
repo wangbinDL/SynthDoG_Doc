@@ -56,3 +56,38 @@ def test_successful_long_diagnostic_does_not_imply_formal_training_started():
                                     'business_exit': '0', 'client_exit': '0'}}
     result = project_progress(state(tasks), NOW)
     assert all('数据整理中' in value and '验证已通过' in value for value in result['arms'].values())
+
+
+def test_recovery_running_is_not_masked_by_retired_mount_failure():
+    tasks = {'remix_full': {'artifact_status': 'frozen'},
+             'accept_remixed_recipe': {'platform': {'phase': 'Failed'}, 'client_exit': '1'},
+             'accept_remixed_recipe_retry1': {'platform': {'phase': 'Running'}}}
+    result = project_progress(state(tasks), NOW)['arms']['A_real_synth']
+    assert '正在核验最终文件' in result
+    assert '未成功' not in result and '已验收' not in result
+
+
+def test_queued_recovery_does_not_claim_validation_has_run():
+    tasks = {'remix_full': {'artifact_status': 'frozen'},
+             'accept_remixed_recipe': {'platform': {'phase': 'Failed'}},
+             'accept_remixed_recipe_retry1': {'platform': {'phase': 'Pending'}}}
+    result = project_progress(state(tasks), NOW)['arms']['A_real_synth']
+    assert '等待 CPU 资源' in result
+    assert '正在核验' not in result and '已验收' not in result
+
+
+def test_latest_failed_recovery_wins_over_older_success():
+    tasks = {'remix_full': {'artifact_status': 'frozen'},
+             'accept_remixed_recipe_retry2': {'platform': {'phase': 'Succeeded'},
+                 'artifact_status': 'training_ready', 'business_exit': '0', 'client_exit': '0'},
+             'accept_remixed_recipe_retry10': {'platform': {'phase': 'Failed'}}}
+    assert '验收任务未成功' in project_progress(state(tasks), NOW)['arms']['A_real_synth']
+
+
+def test_recovery_requires_platform_success_before_claiming_acceptance():
+    task = {'artifact_status': 'training_ready', 'business_exit': '0', 'client_exit': '0',
+            'platform': {'phase': 'Running'}}
+    tasks = {'remix_full': {'artifact_status': 'frozen'}, 'accept_remixed_recipe_retry1': task}
+    assert '终态核对' in project_progress(state(tasks), NOW)['arms']['A_real_synth']
+    task['platform']['phase'] = 'Succeeded'
+    assert '已验收' in project_progress(state(tasks), NOW)['arms']['A_real_synth']
