@@ -180,7 +180,7 @@ async def _run_doc(R, chunk, unit, version, finalize, sink, do_degrade, out_dir,
                 # items are discarded, never reused. Not a render error.
                 out.append({"name": name, "doc_end": "unplaceable", "left": len(remaining)})
                 break
-            out.append({"name": name, "error": f"{type(e).__name__}: {e}", "tb": traceback.format_exc(limit=4)})
+            out.append({"name": name, "error": f"{type(e).__name__}: {e}", "tb": traceback.format_exc(limit=-8)})
             break
         if i > 0 and len(new_remaining) >= len(remaining) and not any(it["kind"] == "tail" for it in new_remaining):
             break                                   # nothing printed: stop instead of looping
@@ -213,5 +213,5 @@ async def _run_page(R, chunk, unit, version, finalize, sink, do_degrade, out_dir
             pool.settle(set())
             err = f"{type(e).__name__}: {e}"
             import traceback
-            tb = traceback.format_exc(limit=4)
+            tb = traceback.format_exc(limit=-8)
     return {"name": name, "error": err, "tb": tb}

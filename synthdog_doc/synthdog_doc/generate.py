@@ -121,7 +121,7 @@ async def _run_jobs(R, jobs, out_dir, version, do_degrade, overlay, keep_html, s
                 return m
             except Exception as e:  # noqa: BLE001
                 err = f"{type(e).__name__}: {e}"
-                tb = traceback.format_exc(limit=4)
+                tb = traceback.format_exc(limit=-8)
         return {"name": name, "error": err, "tb": tb}
     return await asyncio.gather(*[one(j) for j in jobs])
 

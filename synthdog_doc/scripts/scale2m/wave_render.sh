@@ -8,6 +8,7 @@
 set -u
 W=${1:?wave}; K=${2:?part}; N=${3:?parts}; PROCS=${4:-60}
 OUTROOT=${5:-/mnt/wangbin02-jfs/processed/synthdog_doc/scale2m_rehearsal}
+[ "$K" -ge 0 ] && [ "$K" -lt "$N" ] || { echo "FATAL part $K not in 0..$((N - 1))"; exit 2; }
 C=/mnt/wangbin02-jfs/processed/synthdog_doc/content_2m/$W
 OUT=$OUTROOT/$W
 LOG=/data/synthdog-doc/scale-2m/logs/rehearsal/$W/render_$K.log

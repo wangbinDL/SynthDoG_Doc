@@ -18,7 +18,7 @@ from pathlib import Path
 
 from . import llm
 from .imagepool import TOPIC_COMPAT, SECTION_TOPIC, pool
-from .langs import LANG_ORDER, LANGS
+from .langs import LANGS, TOP20
 
 CONTENT = Path("/data/synthdog-doc/content")
 MODEL = "pool:sol"
@@ -174,7 +174,7 @@ def main():
     global CONTENT, MODEL, KEY
     ap = argparse.ArgumentParser()
     ap.add_argument("--kind", required=True, choices=["news", "lesson", "ppt", "feature"])
-    ap.add_argument("--langs", default=",".join(LANG_ORDER))
+    ap.add_argument("--langs", default=",".join(TOP20))   # the production set (LANG_ORDER is the legacy 10)
     ap.add_argument("--workers", type=int, default=16)
     ap.add_argument("--content", default=str(CONTENT), help="content root")
     ap.add_argument("--model", default=MODEL)

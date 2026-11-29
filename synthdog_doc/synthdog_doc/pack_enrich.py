@@ -15,7 +15,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from . import llm
-from .langs import LANG_ORDER, LANGS
+from .langs import LANGS, TOP20
 
 CONTENT = Path("/data/synthdog-doc/content")
 
@@ -90,7 +90,7 @@ def main():
     global CONTENT
     ap = argparse.ArgumentParser()
     ap.add_argument("--kind", choices=["paper", "report"], required=True)
-    ap.add_argument("--langs", default=",".join(LANG_ORDER))
+    ap.add_argument("--langs", default=",".join(TOP20))   # the production set (LANG_ORDER is the legacy 10)
     ap.add_argument("--model", default="pool:sol")
     ap.add_argument("--key", default="mid")
     ap.add_argument("--cap", type=int, default=48, help="requests in flight per route of a pool in this process")

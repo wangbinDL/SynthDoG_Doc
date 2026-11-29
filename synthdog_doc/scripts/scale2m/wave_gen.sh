@@ -21,7 +21,19 @@ for i in $(seq 1 120); do mountpoint -q /mnt/wangbin02-jfs && break; sleep 1; do
 mountpoint -q /mnt/wangbin02-jfs || { echo "FATAL JFS not mounted"; exit 3; }
 cd /data/code/ocr/synthdog-noreuse/synthdog_doc
 COUNTS=$($PY -c "import sys; print(','.join(f'{k}={int(v) + int(sys.argv[2])}' for k, v in (x.split('=') for x in sys.argv[1].split(','))))" "$N" "$F")
-echo "START $(date) wave $W first $F counts $COUNTS phase $PHASE host $(hostname) user $(id -un) cpus $(nproc)"
+echo "START $(date) wave $W first $F counts $COUNTS phase $PHASE host $(hostname) user $(id -un)"
+
+# gate: every language must have non-empty output for every kind of the phase (a silent default once skipped half)
+cover() {
+  $PY - "$C" "$LANGS" "$@" <<'PYEOF'
+import sys
+from pathlib import Path
+c, langs, kinds = Path(sys.argv[1]), sys.argv[2].split(","), sys.argv[3:]
+miss = [f"{lg}/{k}" for lg in langs for k in kinds if not (c / lg / f"{k}.jsonl").exists() or (c / lg / f"{k}.jsonl").stat().st_size == 0]
+print("COVERAGE_OK" if not miss else f"COVERAGE_FAIL {len(miss)} missing: {miss[:12]}")
+sys.exit(1 if miss else 0)
+PYEOF
+}
 
 if [ "$PHASE" = 1 ] || [ "$PHASE" = all ]; then
   pids=()
@@ -36,6 +48,7 @@ if [ "$PHASE" = 1 ] || [ "$PHASE" = all ]; then
   echo "phase 1 pids ${pids[*]}"
   wait "${pids[@]}"
   echo "PHASE1_DONE $(date)"; grep -h "GEN_PACKS_DONE\|NEWS_EDIT_DONE" $LOGD/packs_*.log $LOGD/news_*.log
+  cover paper exam ppt report lesson feature news || exit 4
 fi
 
 if [ "$PHASE" = 2 ] || [ "$PHASE" = all ]; then
@@ -56,5 +69,6 @@ if [ "$PHASE" = 2 ] || [ "$PHASE" = all ]; then
   echo "phase 2 pids ${pids[*]}"
   wait "${pids[@]}"
   echo "PHASE2_DONE $(date)"; tail -qn 1 $LOGD/enrich_*.log $LOGD/photos_*.log
+  cover paper_x report_x news_photos feature_photos lesson_photos ppt_photos || exit 5
 fi
 echo "WAVE_GEN_DONE $W $(date)"
