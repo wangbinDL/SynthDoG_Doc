@@ -69,15 +69,16 @@ def main():
             warn["language_types_below_95pct"] = dict(sorted(near_.items(), key=lambda kv: kv[1])[:12])
     info["pages"] = sum(got.values())
     info["planned"] = sum(want.values())
-    ev = (v.get("eval_hits") or {}).get(tag)                  # eval paragraphs printed verbatim, >= 80 characters
-    exs = (v.get("eval_hit_examples") or {}).get(tag) or []
+    ev = (v.get("eval_hits") or {}).get(tag)       # paragraphs of the real eval set printed verbatim, >= 80 characters,
+    exs = (v.get("eval_hit_examples") or {}).get(tag) or {}   # not template text (verify_noreuse.py)
     if ev is None and "eval_hits" in v:
         block["eval_hits_missing_for_wave"] = tag
     elif ev:
-        block["eval_contamination"] = {"paragraphs": ev, "examples": [x for x in exs if x["chars"] >= 80][:6]}
-    sh = (v.get("eval_hits_short") or {}).get(tag)            # 40-79 characters: exam rubrics, headings (finalize
-    if sh:                                                    # lets them through on purpose)
-        warn["eval_short_lines"] = {"lines": sh, "examples": [x for x in exs if x["chars"] < 80][:4]}
+        block["eval_contamination"] = {"paragraphs": ev, "examples": exs.get("real", [])[:6]}
+    for k, label in (("eval_hits_bench", "bench"), ("eval_hits_template", "template"), ("eval_hits_short", "short")):
+        n = (v.get(k) or {}).get(tag)         # synthetic benchmarks (same generator), template packs, short lines
+        if n:
+            warn[f"eval_{label}_lines"] = {"lines": n, "examples": exs.get(label, [])[:3]}
     # warnings
     pages = v.get("pages") or 1
     errs = sum((v.get("render_errors") or {}).values())

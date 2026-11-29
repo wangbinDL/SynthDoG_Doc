@@ -40,8 +40,43 @@ def fp(t):
     return hashlib.blake2b(t.encode("utf-8"), digest_size=8).hexdigest()
 
 
-EVAL_LONG = 80        # an eval paragraph printed verbatim at >= 80 characters blocks a wave (wave_gate.py); shorter
-_EV = None            # ones are mostly exam rubrics / headings that finalize lets through on purpose: reported
+EVAL_LONG = 80        # a paragraph of the REAL eval set (v1) printed verbatim at >= 80 characters blocks a wave
+_EV = None            # (wave_gate.py); everything else is reported: shorter lines (exam rubrics, headings finalize lets
+                      # through on purpose), the synthetic benchmarks bench900 / bench1080 (rendered by this generator:
+                      # they share its template text, e.g. a book's copyright notice), and template packs
+TEMPLATE_KINDS = ("locale", "locale_x", "imprint", "ads", "ads2", "disclosures")   # = corpus.TEMPLATE_KINDS: shared
+TEMPLATE_DIR = "/data/synthdog-doc/content"                                          # by every page of a language
+
+
+def _strings(x):
+    if isinstance(x, str):
+        yield x
+    elif isinstance(x, dict):
+        for k, v in x.items():
+            if not str(k).startswith("_"):
+                yield from _strings(v)
+    elif isinstance(x, list):
+        for v in x:
+            yield from _strings(v)
+
+
+def template_fps(root=TEMPLATE_DIR):
+    """Fingerprints of the template packs' text (every line >= 40 characters after norm)."""
+    out = set()
+    for f in glob.glob(f"{root}/*/*.jsonl"):
+        if Path(f).stem not in TEMPLATE_KINDS:
+            continue
+        for x in open(f, encoding="utf-8"):
+            try:
+                row = json.loads(x)
+            except ValueError:
+                continue
+            for s_ in _strings(row):
+                for part in s_.split("\n"):
+                    t = norm(part)
+                    if len(t) >= 40:
+                        out.add(fp(t))
+    return out
 
 
 def _eval_fps():
@@ -67,7 +102,7 @@ def scan(args):
                 f = fp(t)
                 longs.append(f)
                 if f in ev:
-                    evh.append({"chars": len(t), "set": ev[f], "cat": b["category_type"], "text": t[:100]})
+                    evh.append({"fp": f, "chars": len(t), "set": ev[f], "cat": b["category_type"], "text": t[:100]})
             elif len(t) >= 12:
                 shorts.append(fp(t))
         out.append({"name": r["name"], "type": r["doc_type"], "lang": r["lang"], "shard": wave + Path(path).stem, "root": root_name,
@@ -125,17 +160,24 @@ def main():
     rep["pages_by_lang"] = {w: dict(c) for w, c in by_lang.items()}
     rep["pages_by_lang_type"] = {w: dict(c) for w, c in by_lt.items()}
     evf.unlink()
-    hits, short_hits, examples = collections.Counter(), collections.Counter(), {}
+    tmpl = template_fps()
+    cls = {k: collections.Counter() for k in ("real", "bench", "template", "short")}
+    examples = {}
     for p in pages:
         w = p["shard"].split(":", 1)[0] if ":" in p["shard"] else "_"
         for h in p["eval"]:
-            (hits if h["chars"] >= EVAL_LONG else short_hits)[w] += 1
-            ex = examples.setdefault(w, [])
-            if len(ex) < 12 and (h["chars"] >= EVAL_LONG or len(ex) < 6):
-                ex.append(dict(h, page=p["name"]))
+            c = ("short" if h["chars"] < EVAL_LONG else "template" if h["fp"] in tmpl
+                 else "real" if h["set"] == "v1" else "bench")
+            cls[c][w] += 1
+            ex = examples.setdefault(w, {}).setdefault(c, [])
+            if len(ex) < 6:
+                ex.append(dict({k: v for k, v in h.items() if k != "fp"}, page=p["name"]))
     rep["eval_paragraphs"] = len(ev)
-    rep["eval_hits"] = {w: hits.get(w, 0) for w in rep["pages_by_lang"]}            # >= EVAL_LONG characters
-    rep["eval_hits_short"] = {w: short_hits.get(w, 0) for w in rep["pages_by_lang"]}
+    rep["eval_template_fps"] = len(tmpl)
+    rep["eval_hits"] = {w: cls["real"].get(w, 0) for w in rep["pages_by_lang"]}      # blocking: real eval set, long,
+    rep["eval_hits_bench"] = {w: cls["bench"].get(w, 0) for w in rep["pages_by_lang"]}   # not template text
+    rep["eval_hits_template"] = {w: cls["template"].get(w, 0) for w in rep["pages_by_lang"]}
+    rep["eval_hits_short"] = {w: cls["short"].get(w, 0) for w in rep["pages_by_lang"]}
     rep["eval_hit_examples"] = examples
     # 1. completeness
     by_chunk = collections.Counter(p["shard"] for p in pages)
