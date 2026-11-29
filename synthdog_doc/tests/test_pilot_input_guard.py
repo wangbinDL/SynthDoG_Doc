@@ -9,7 +9,14 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-from pilot_verified_sft import flag, verify_rank_files  # noqa: E402
+from pilot_verified_sft import acquire_producer_lock, flag, verify_rank_files  # noqa: E402
+
+
+def test_shared_producer_lock_has_read_access_for_nfs(tmp_path):
+    with acquire_producer_lock(tmp_path / 'producer.lock') as stream:
+        access = fcntl.fcntl(stream.fileno(), fcntl.F_GETFL) & os.O_ACCMODE
+        assert access == os.O_RDWR
+        assert os.get_inheritable(stream.fileno())
 
 
 def test_distributed_hash_checks_cover_each_file_exactly_once(tmp_path):

@@ -87,7 +87,9 @@ def enter_trainer(argv):
 
 
 def acquire_producer_lock(path):
-    stream = Path(path).open('a')
+    # NFS implements a shared flock as a read lock. A write-only append
+    # descriptor works on some local filesystems but fails with EBADF on NFS.
+    stream = Path(path).open('a+')
     try:
         fcntl.flock(stream, fcntl.LOCK_SH | fcntl.LOCK_NB)
         os.set_inheritable(stream.fileno(), True)
