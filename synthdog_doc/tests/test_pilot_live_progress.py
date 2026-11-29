@@ -45,6 +45,22 @@ def test_accepted_record_requires_successful_training_terminal_state():
     assert '训练及存点验收通过' in project_progress(state(tasks), NOW)['arms']['B_synth']
 
 
+@pytest.mark.parametrize('phase', ['Pending', 'Starting', 'Queued'])
+def test_queued_evaluation_does_not_prove_training_was_accepted(phase):
+    tasks = {'train_arm_b': {'platform': {'phase': 'Running'},
+                             'training_steps': [321, 798]},
+             'eval_arm_b': {'platform': {'phase': phase}}}
+    assert project_progress(state(tasks), NOW)['arms']['B_synth'] == (
+        '评测等待卡位；训练验收状态待核对')
+    tasks['accept_arm_b'] = {'artifact_status': 'training_accepted',
+                             'business_exit': '0', 'client_exit': '0'}
+    assert '训练已验收' not in project_progress(state(tasks), NOW)['arms']['B_synth']
+    tasks['train_arm_b']['platform']['phase'] = 'Succeeded'
+    assert '训练已验收' not in project_progress(state(tasks), NOW)['arms']['B_synth']
+    tasks['train_arm_b']['client_exit'] = '0'
+    assert project_progress(state(tasks), NOW)['arms']['B_synth'] == '训练已验收，评测等待卡位'
+
+
 @pytest.mark.parametrize('steps', [[799, 798], [1, 0], [True, 798], [2.5, 798]])
 def test_malformed_step_budget_cannot_be_displayed_as_real_progress(steps):
     with pytest.raises(ValueError, match='optimizer-step'):

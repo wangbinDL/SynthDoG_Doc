@@ -41,7 +41,10 @@ def arm_status(tasks, letter):
         complete = sum(value.get('stage') == 'complete' for value in shards.values())
         return f'评测推理中；完成 {complete} / 8 个分片'
     if evaluation_phase in ('Pending', 'Starting', 'Queued'):
-        return '训练已验收，评测等待卡位'
+        if (accepted(acceptance, 'training_accepted') and phase == 'Succeeded' and
+                str(train.get('client_exit')) == '0'):
+            return '训练已验收，评测等待卡位'
+        return '评测等待卡位；训练验收状态待核对'
     if accepted(acceptance, 'training_accepted'):
         if phase != 'Succeeded' or str(train.get('client_exit')) != '0':
             return '已有验收记录，训练终态待核对'
