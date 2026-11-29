@@ -249,12 +249,19 @@ def job_list(out, lang, counts, seed, seeds_dir=None):
     shuffled order of the preferred source, kind k of the m kinds sharing a source taking positions k, k + m, ..."""
     L = LANGS[lang]
     ctx = dict(lname=L.name, native=L.native, countries=", ".join(L.countries))
-    seeds = [json.loads(x) for x in open(Path(seeds_dir or Path(out) / "seeds") / f"{lang}.jsonl", encoding="utf-8")]
+    sdir = Path(seeds_dir or Path(out) / "seeds")
+    seeds = [json.loads(x) for x in open(sdir / f"{lang}.jsonl", encoding="utf-8")]
+    # extra seeds are append-only: they serve only the positions past the end of the main list, so the seed of every
+    # job index that has already been generated stays the same when a language gets more seeds
+    extra = [json.loads(x) for x in open(sdir / "extra" / f"{lang}.jsonl", encoding="utf-8")] \
+        if (sdir / "extra" / f"{lang}.jsonl").exists() else []
     kinds = ("paper", "exam", "ppt", "report", "lesson", "feature")
-    by_src = {}
+    by_src, ext = {}, {}
     for src in ("finepdfs", "fineweb2"):
         by_src[src] = sorted((x for x in seeds if x["src"] == src), key=lambda x: str(x["id"]))
         random.Random(f"{seed}|{lang}|{src}").shuffle(by_src[src])
+        ext[src] = sorted((x for x in extra if x["src"] == src), key=lambda x: str(x["id"]))
+        random.Random(f"{seed}|{lang}|{src}|extra").shuffle(ext[src])
     eff = {k: SEED_PREF[k] if by_src[SEED_PREF[k]] else next(x for x in by_src if x != SEED_PREF[k]) for k in kinds}
     sharing = {src: [k for k in kinds if eff[k] == src] for src in by_src}
     jobs = []
@@ -265,7 +272,16 @@ def job_list(out, lang, counts, seed, seeds_dir=None):
             rng = random.Random(f"{seed}|{lang}|{kind}|{i}|v2")
             fill, topic, params, struct = topic_and_params(kind, rng)
             pos = r + m * i
-            sd = by_src[src][pos] if pos < len(by_src[src]) else {"id": None, "url": None, "text": "", "src": None}
+            k = pos - len(by_src[src])                 # past the main list: extra seeds of this source, then of the
+            other = "fineweb2" if src == "finepdfs" else "finepdfs"   # other source taken from its end
+            if k < 0:
+                sd = by_src[src][pos]
+            elif k < len(ext[src]):
+                sd = ext[src][k]
+            elif k - len(ext[src]) < len(ext[other]):
+                sd = ext[other][-1 - (k - len(ext[src]))]
+            else:
+                sd = {"id": None, "url": None, "text": "", "src": None}
             spam = bool(SPAM.search(f"{sd.get('url') or ''} {sd['text']}"))
             names = ", ".join(dict.fromkeys(C.person(lang, rng) for _ in range(8)))
             prompt = TEMPLATES[kind].format(seed="" if spam else sd["text"], **fill, **ctx)
