@@ -29,10 +29,11 @@ from synthdog_doc.langs import LANGS  # noqa: E402
 PRICE = {  # (input, output) USD / 1M tokens -- assumptions (CCG round 2), reasoning tokens billed as output
     "sol-low": (1.25, 10.0), "deepseek-flash": (0.3, 1.2), "sonnet-low": (3.0, 15.0), "gemini-low": (2.0, 12.0),
     "step5": (0.5, 2.0), "qwen27-local": (0.0, 0.0),
-    "ds-default": (0.3, 1.2), "ds-low": (0.3, 1.2), "ds-none": (0.3, 1.2)}   # DeepSeek reasoning effort (scale-2m)   # self-hosted: priced by GPU time instead (see production.json)
+    "ds-default": (0.3, 1.2), "ds-low": (0.3, 1.2), "ds-none": (0.3, 1.2),   # DeepSeek reasoning effort (scale-2m)
+    "ex-legacy": (1.25, 10.0), "ex-v2.3": (1.25, 10.0)}   # exam prompt with / without the originality rules (scale-2m)   # self-hosted: priced by GPU time instead (see production.json)
 FAMILY = {"sol-low": "gpt", "deepseek-flash": "deepseek", "sonnet-low": "claude", "gemini-low": "gemini", "step5": "step",
           "qwen27-local": "qwen", "qwen27-think": "qwen", "ds-default": "deepseek", "ds-low": "deepseek",
-          "ds-none": "deepseek"}
+          "ds-none": "deepseek", "ex-legacy": "gpt", "ex-v2.3": "gpt"}
 JUDGES = {"opus": ("claude-opus-5-5-pretrain", "main", "medium"), "astra": ("gpt-6-astra", "main", "high"),
           "gemini": (None, "mid", "high")}   # --judge; gemini's model id comes from the mid key's pin
 JUDGE_PROMPT = """You are a senior native {lname} editor in {countries}. Two candidate content packs (A and B) were
