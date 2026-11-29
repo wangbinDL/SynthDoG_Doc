@@ -1,0 +1,89 @@
+{
+  "model": "/mnt/wangbin02-jfs/models/Qwen3.5-4B",
+  "world_size": 8,
+  "gpu_name": "NVIDIA H800",
+  "image": "registry.platform.shaipower.com/shai-core/mmdata-swift@sha256:55eed44e8b6cebcc43d06fb6ef6206aad9c1cf8c5e690f33763a51b77bd3ce0d",
+  "checkpoint_root": "/mnt/wangbin02-jfs/processed/synthdog_doc/pilot-20261128-v1/checkpoints",
+  "training_flags": {
+    "--tuner_type": "full",
+    "--torch_dtype": "bfloat16",
+    "--max_length": "16384",
+    "--max_pixels": "4000000",
+    "--freeze_vit": "true",
+    "--freeze_aligner": "true",
+    "--freeze_llm": "false",
+    "--attn_impl": "flash_attn",
+    "--padding_free": "true",
+    "--packing": "false",
+    "--num_train_epochs": "1",
+    "--learning_rate": "1e-5",
+    "--warmup_ratio": "0.03",
+    "--max_grad_norm": "1.0",
+    "--dataset_num_proc": "2",
+    "--dataloader_num_workers": "2",
+    "--deepspeed": "zero2",
+    "--streaming": "true",
+    "--split_dataset_ratio": "0",
+    "--lr_scheduler_type": "cosine",
+    "--seed": "42",
+    "--data_seed": "42",
+    "--enable_thinking": "false",
+    "--gradient_checkpointing": "true",
+    "--truncation_strategy": "delete",
+    "--strict": "true",
+    "--remove_unused_columns": "false",
+    "--shuffle_buffer_size": "32",
+    "--dataloader_multiprocessing_context": "spawn"
+  },
+  "long_canary": {
+    "recipe_manifest": "/mnt/wangbin02-jfs/processed/synthdog_doc/pilot-20261128-v1/contract_long_canary_v1/MANIFEST.json",
+    "recipe_manifest_sha256": "ef96793f3b54d5e25f8e2d4b68406cbc0c62df5aa7d13948e97d359723521123",
+    "training_rows": 1024,
+    "optimizer_steps": 4,
+    "original_examples": 79,
+    "max_actual_length": 12145,
+    "task_families": [
+      [
+        "elements",
+        "formula"
+      ],
+      [
+        "elements",
+        "layout"
+      ],
+      [
+        "elements",
+        "table"
+      ],
+      [
+        "elements",
+        "text"
+      ],
+      [
+        "real",
+        "formula"
+      ],
+      [
+        "real",
+        "layout"
+      ],
+      [
+        "real",
+        "markdown"
+      ],
+      [
+        "real",
+        "table"
+      ],
+      [
+        "real",
+        "text"
+      ],
+      [
+        "synthetic",
+        "markdown"
+      ]
+    ],
+    "source_plan_sha256": "e8e220d88adac459aca3c6b73815ea5a0e1639e8bb99e96992a825deaf73f271"
+  }
+}

@@ -30,12 +30,37 @@ def pinned_json(path, expected):
 
 
 def flag(argv, name):
-    if argv.count(name) != 1:
+    matches = [i for i, value in enumerate(argv) if value == name or value.startswith(name + '=')]
+    if len(matches) != 1:
         raise ValueError(f'exactly one {name} is required')
-    index = argv.index(name)
+    index = matches[0]
+    if '=' in argv[index]:
+        return argv[index].split('=', 1)[1]
     if index + 1 == len(argv):
         raise ValueError(f'missing value for {name}')
     return argv[index + 1]
+
+
+def validate_argument_population(argv, required):
+    # Logging/checkpoint cadence is recorded separately and does not alter the
+    # frozen data recipe. All remaining options must be in the training contract.
+    allowed = set(required) | {'--output_dir', '--logging_steps', '--save_steps',
+                               '--save_total_limit', '--report_to', '--logging_dir'}
+    index, observed = 0, set()
+    while index < len(argv):
+        token = argv[index]
+        name = token.split('=', 1)[0]
+        if not token.startswith('--') or name not in allowed or name in observed:
+            raise ValueError(f'unregistered or duplicate training argument: {name}')
+        observed.add(name)
+        if '=' in token:
+            if not token.split('=', 1)[1]:
+                raise ValueError(f'missing training argument value: {name}')
+            index += 1
+        else:
+            if index + 1 == len(argv) or argv[index + 1].startswith('--'):
+                raise ValueError(f'missing training argument value: {name}')
+            index += 2
 
 
 def verify_rank_files(root, files, rank, world):
@@ -76,7 +101,7 @@ def preflight(argv):
     global _PRODUCER_LOCK
     if not os.path.ismount('/mnt/wangbin02-jfs'):
         raise ValueError('JFS is not mounted')
-    ready_path = Path(os.environ['SDD_TRAINING_READY'])
+    ready_path = Path(os.environ['SDD_TRAINING_READY']).resolve()
     ready_sha = os.environ['SDD_TRAINING_READY_SHA256']
     ready = pinned_json(ready_path, ready_sha)
     rank, world = int(os.environ['RANK']), int(os.environ['WORLD_SIZE'])
@@ -91,8 +116,8 @@ def preflight(argv):
     for name, expected in ready['runtime_files'].items():
         if file_sha(runtime / name) != expected:
             raise ValueError(f'frozen training runtime changed: {name}')
-    manifest_path = Path(os.environ['SDD_RECIPE_MANIFEST'])
-    if str(manifest_path) != ready['recipe_manifest']:
+    manifest_path = Path(os.environ['SDD_RECIPE_MANIFEST']).resolve()
+    if manifest_path != Path(ready['recipe_manifest']).resolve():
         raise ValueError('unexpected recipe manifest path')
     manifest = pinned_json(manifest_path, ready['recipe_manifest_sha256'])
     verified = pinned_json(ready['recipe_verification'], ready['recipe_verification_sha256'])
@@ -113,6 +138,7 @@ def preflight(argv):
         '--model': ready['model']['model'], '--max_steps': str(recipe['optimizer_steps']),
         '--per_device_train_batch_size': '1', '--gradient_accumulation_steps': str(256 // world),
         '--dataset': str(manifest_path.parent / arm / 'part-0000.parquet')})
+    validate_argument_population(argv, required)
     for name, expected in required.items():
         if flag(argv, name) != str(expected):
             raise ValueError(f'training argument differs from verified contract: {name}')
@@ -133,8 +159,8 @@ def preflight(argv):
         if file_sha(Path(ready['model']['model']) / name) != expected:
             raise ValueError(f'original model bytes changed: {name}')
         model_checked[name] = expected
-    output = Path(flag(argv, '--output_dir'))
-    if not output.is_relative_to(ready['checkpoint_root']):
+    output = Path(flag(argv, '--output_dir')).resolve()
+    if not output.is_relative_to(Path(ready['checkpoint_root']).resolve()):
         raise ValueError('checkpoint output must remain under the pinned JFS root')
     output.mkdir(parents=True, exist_ok=True)
     report = {'status': 'rank_inputs_verified', 'rank': rank, 'world_size': world,
