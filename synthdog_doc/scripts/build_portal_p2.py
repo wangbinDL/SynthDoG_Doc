@@ -7,6 +7,7 @@ UTF-8 declared first); each page reads only local JSON summaries.
 import argparse
 import html
 import json
+import math
 from pathlib import Path
 
 D = Path("/data/synthdog-doc")
@@ -354,6 +355,65 @@ def score_cell(model):
     return fmt(model['overall'], 2) + mark
 
 
+PILOT_DATASETS = ('official1651', 'synthetic1980', 'real1883')
+PILOT_STAGES = {'one_stage': '一阶段 · 整页直出', 'two_stage': '两阶段 · 预测布局后识别'}
+COMPARISON_FIELDS = ('dataset_sha256', 'gt_sha256', 'ruler_id', 'setting_id', 'stage')
+
+
+def pilot_delta(result, reference):
+    """Do not subtract results whose dataset, inference or scorer is unknown."""
+    if not result or not reference:
+        return None
+    if any(value.get('status') != 'verified' for value in (result, reference)):
+        return None
+    for key in COMPARISON_FIELDS:
+        if not isinstance(result.get(key), str) or not result[key] or result[key] != reference.get(key):
+            return None
+    if not result.get('pages') or result['pages'] != reference.get('pages'):
+        return None
+    scores = (result.get('overall'), reference.get('overall'))
+    if any(type(value) not in (int, float) or not math.isfinite(value) for value in scores):
+        return None
+    return scores[0] - scores[1]
+
+
+def pilot_comparison_table(pilot):
+    """Keep the two inference chains and their original-model baselines separate."""
+    baselines = pilot.get('baselines', {})
+    rows = []
+
+    def cells(results, reference, stage):
+        values = []
+        for dataset in PILOT_DATASETS:
+            result = results.get(dataset)
+            # A raw score in an unfinished scoring batch is not a published result.
+            if not result or result.get('status') != 'verified':
+                values.append('<span class="note">待测</span>')
+                continue
+            if result.get('stage') != stage:
+                raise ValueError('pilot result assigned to the wrong inference stage')
+            cell = score_cell(result)
+            delta = pilot_delta(result, reference.get(dataset))
+            if delta is not None:
+                cell += f' <span class="note">({delta:+.2f})</span>'
+            values.append(cell)
+        return values
+
+    for stage, label in PILOT_STAGES.items():
+        baseline = baselines.get(stage, {})
+        rows.append(['<b>原始 Qwen3.5-4B</b>', label, e(baseline.get('status', '同配置基线待测')),
+                     *cells(baseline.get('results', {}), {}, stage)])
+    for run in pilot.get('runs', []):
+        for stage, label in PILOT_STAGES.items():
+            experiment = run.get('stages', {}).get(stage, {})
+            rows.append([f'<b>{e(run["label"])}</b>', label,
+                         e(experiment.get('status', run.get('status', '待开训'))),
+                         *cells(experiment.get('results', {}),
+                                baselines.get(stage, {}).get('results', {}), stage)])
+    return table(['实验 / 训练配方', '预测方式', '当前状态', '官方 OmniDocBench ↑',
+                  '多语言合成 ↑', '多语言真实 ↑'], rows, num_cols=(3, 4, 5))
+
+
 def three_dataset_table(synth, real):
     official_path = D / 'bench/runs/official1651/report.json'
     official = json.loads(official_path.read_text()) if official_path.exists() else {'models': {}}
@@ -375,21 +435,11 @@ def three_dataset_table(synth, real):
         out += f'<p class="note">官方集实测来源：{e(p.get("run"))}；标注 SHA-256：<code>{e(p.get("gt_sha256"))}</code></p>'
     pilot_path = D / 'portal_src/pilot_qwen35.json'
     pilot = json.loads(pilot_path.read_text()) if pilot_path.exists() else {'runs': []}
-    baseline = {'official1651': official['models'].get('Qwen3.5-4B'),
-                'synthetic1980': synth.get('Qwen3.5-4B'), 'real1883': (real or {}).get('Qwen3.5-4B')}
-    prows = [['<b>原始 Qwen3.5-4B</b>', '原始模型', *[score_cell(baseline[k]) for k in baseline]]]
-    for run in pilot.get('runs', []):
-        values = []
-        for dataset, ref in baseline.items():
-            result = run.get('results', {}).get(dataset)
-            value = score_cell(result)
-            if result and result.get('overall') is not None and ref and ref.get('overall') is not None:
-                value += f' <span class="note">({result["overall"] - ref["overall"]:+.2f})</span>'
-            values.append(value)
-        prows.append([f'<b>{e(run["label"])}</b>', e(run.get('status', '待开训')), *values])
-    out += '<h3>Qwen3.5-4B 试点前后对比</h3>' + table(
-        ['实验', '当前状态', '官方 OmniDocBench ↑', '多语言合成 ↑', '多语言真实 ↑'], prows, num_cols=(2, 3, 4))
+    out += '<h3 id="pilot-compare">Qwen3.5-4B：三组训练 × 两种预测方式</h3>' + pilot_comparison_table(pilot)
     out += f'<p class="note">{e(pilot.get("note", "微调结果只在训练完成、checkpoint 核验和同配置评测通过后填入。"))}</p>'
+    out += ('<p class="note">括号内为相对同种预测方式原始模型的分差。只有数据版本、标注、评分器、'
+            '生成设置和页数全部一致且完成核验时才显示分差；尚未完成的项显示“待测”。'
+            '两阶段使用模型预测框，不使用标注框。单训练种子的试点不代表多种子稳定性。</p>')
     reference_path = D / 'portal_src/official_odb_reference.json'
     if reference_path.exists():
         refs = json.loads(reference_path.read_text())
