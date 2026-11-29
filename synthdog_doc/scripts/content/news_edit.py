@@ -160,7 +160,12 @@ def main():
     for lang in a.langs.split(","):
         out = Path(a.out) / lang / "news.jsonl"
         out.parent.mkdir(parents=True, exist_ok=True)
-        done = {json.loads(x)["_idx"] for x in open(out, encoding="utf-8")} if out.exists() else set()
+        done = set()
+        for x in open(out, encoding="utf-8") if out.exists() else ():
+            try:                              # a line cut by a killed writer is skipped (that article is redone)
+                done.add(json.loads(x)["_idx"])
+            except ValueError:
+                pass
         arts = [json.loads(x) for x in open(Path(a.pool) / f"{lang}.jsonl", encoding="utf-8")]
         chosen = sorted(range(len(arts)), key=lambda i: (priority(lang, arts[i]), i))[: n_lang.get(lang, a.n)]
         todo = [(i, arts[i]) for i in sorted(chosen) if i not in done]

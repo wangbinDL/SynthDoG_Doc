@@ -370,6 +370,14 @@ def pid(lang, kind, obj):
     return hashlib.sha1(f"{lang}|{kind}|{body}".encode("utf-8")).hexdigest()[:12]
 
 
+def _json_lines(path):
+    for x in open(path, encoding="utf-8"):
+        try:
+            yield json.loads(x)
+        except ValueError:
+            continue
+
+
 def drop_seed(prompt):
     return re.sub(r"<<<.*?>>>", "<<<>>>", prompt, count=1, flags=re.S)
 
@@ -444,12 +452,15 @@ def main():
     ap.add_argument("--sol-cap", type=int, default=48, help="requests in flight per Sol route in this process")
     ap.add_argument("--ds-cap", type=int, default=64, help="requests in flight on the DeepSeek route in this process")
     ap.add_argument("--paper-model", default=None, help="override the paper model (e.g. the Sol id while DeepSeek is down)")
+    ap.add_argument("--paper-effort", default=None, help="reasoning effort of the paper model (DeepSeek: low / none)")
     ap.add_argument("--dry", action="store_true", help="print one prompt per kind and exit")
     a = ap.parse_args()
     if a.paper_model:
         MODEL["paper"] = (a.paper_model, "low" if "sol" in a.paper_model else None)
         CONC.setdefault(a.paper_model, 16)
         _sems.setdefault(a.paper_model, threading.Semaphore(CONC[a.paper_model]))
+    if a.paper_effort:
+        MODEL["paper"] = (MODEL["paper"][0], a.paper_effort)
     for m, r in RPS.items():
         llm.set_rate(m, r)
     llm.set_pool_cap("sol", a.sol_cap)
@@ -464,8 +475,8 @@ def main():
         done = set()
         for kind in counts:
             p = Path(a.out) / lang / f"{kind}.jsonl"
-            if p.exists():
-                done |= {(kind, json.loads(x)["_idx"]) for x in open(p, encoding="utf-8") if x.strip()}
+            if p.exists():                   # a line cut by a killed writer is skipped (that pack is redone)
+                done |= {(kind, d["_idx"]) for d in _json_lines(p)}
         for kind, i, prompt, prov in job_list(a.out, lang, counts, a.seed, a.seeds):
             if i >= a.first and (kind, i) not in done:
                 jobs.append((lang, kind, i, prompt, prov))
@@ -479,8 +490,13 @@ def main():
     jobs.sort(key=lambda j: (j[2], j[1], j[0]))      # early items of every language / kind first
     print(f"jobs pending: {len(jobs)}", flush=True)
     ok = fail = 0
-    with ThreadPoolExecutor(sum(CONC.values())) as ex:
-        futs = {ex.submit(work, a.out, *j, a.key): j for j in jobs}
+    # one thread pool per model: in a shared pool, threads waiting for the Sol cap would starve the DeepSeek papers
+    by_model = {}
+    for j in jobs:
+        by_model.setdefault(MODEL[j[1]][0], []).append(j)
+    exs = {m: ThreadPoolExecutor(CONC.get(m, 16)) for m in by_model}
+    try:
+        futs = {exs[m].submit(work, a.out, *j, a.key): j for m, js in by_model.items() for j in js}
         for f in as_completed(futs):
             j = futs[f]
             try:
@@ -490,6 +506,9 @@ def main():
             except Exception as e:  # noqa: BLE001
                 fail += 1
                 print("FAIL", j[0], j[1], j[2], repr(e)[:300], flush=True)
+    finally:
+        for ex in exs.values():
+            ex.shutdown()
     print(f"GEN_PACKS_DONE ok={ok} fail={fail}", flush=True)
 
 
