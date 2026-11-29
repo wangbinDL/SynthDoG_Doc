@@ -49,8 +49,22 @@ def page_of(r):
     # so stripping another suffix would silently change the page identity.
     for k in ("image_path", "image", "record_id", "page"):
         if r.get(k):
-            return Path(str(r[k])).stem
+            path = Path(str(r[k]))
+            if path.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff", ".bmp"}:
+                return path.stem
+            return path.name
     return None
+
+
+def status_of(row):
+    if row.get("status"):
+        return row["status"]
+    reason = row.get("finish_reason") or row.get("stop")
+    if reason in ("length", "max_tokens", "MAX_TOKENS"):
+        return "truncated"
+    if reason in ("refusal", "content_filter", "SAFETY", "RECITATION"):
+        return "refused"
+    return "ok" if response_of(row) else "empty"
 
 
 def main():
@@ -73,7 +87,7 @@ def main():
             p = page_of(r)
             if not p:
                 continue
-            st = r.get("status") or ("ok" if response_of(r) else "empty")
+            st = status_of(r)
             first.setdefault(p, st)            # first-attempt outcome, for refusal / truncation rates
             if p not in best or RANK.get(st, 1) >= RANK.get(best[p][0], 1):
                 best[p] = (st, r)

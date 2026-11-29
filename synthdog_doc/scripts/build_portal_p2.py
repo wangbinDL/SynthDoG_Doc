@@ -7,8 +7,6 @@ UTF-8 declared first); each page reads only local JSON summaries.
 import argparse
 import html
 import json
-import re
-import shutil
 from pathlib import Path
 
 D = Path("/data/synthdog-doc")
@@ -29,7 +27,8 @@ def style_of(portal):
 
 
 def page(portal, fname, title, body, extra_css=""):
-    nav = "".join(f'<a href="{f}"{" class=\"on\"" if f == fname else ""}>{t}</a>' for f, t in PAGES)
+    nav = "".join('<a href="{}"{}>{}</a>'.format(f, ' class="on"' if f == fname else '', t)
+                  for f, t in PAGES)
     doc = f"""<!doctype html>
 <html lang="zh-CN" data-theme="light">
 <head>
@@ -348,6 +347,61 @@ def build_train(portal):
     page(portal, "train.html", "训练数据", body, extra_css="table.t td img{width:104px;border:1px solid var(--line);border-radius:4px;background:#fff}")
 
 
+def score_cell(model):
+    if not model or model.get('overall') is None:
+        return '<span class="note">待测</span>'
+    mark = ' †' if model.get('healthy') is False else ''
+    return fmt(model['overall'], 2) + mark
+
+
+def three_dataset_table(synth, real):
+    official_path = D / 'bench/runs/official1651/report.json'
+    official = json.loads(official_path.read_text()) if official_path.exists() else {'models': {}}
+    rows = []
+    for name, model in synth.items():
+        if name == 'gt-oracle':
+            continue
+        pipeline = '版面检测 → 逐块识别' if name in ('MinerU2.5-Pro', 'PaddleOCR-VL-1.6') else '整页 → Markdown'
+        rows.append([f"<b>{e(model['display'])}</b>", e(pipeline), score_cell(official['models'].get(name)),
+                     score_cell(model), score_cell((real or {}).get(name))])
+    out = table(['模型', '推理流程', '官方 OmniDocBench · 1651 页 ↑', '多语言合成 · 1980 页 ↑',
+                 '多语言真实 · 1883 页 ↑'], rows, num_cols=(2, 3, 4))
+    out += ('<p class="note">三列分别在各自完整评测集上打分，均为 0–100 综合分。'
+            '“官方”指 OmniDocBench 原始评测集；本表填入本项目实测值。待测不代表 0 分。'
+            '† 表示评分过程中存在回退或降级，需结合逐页记录解释；目前合成 Qwen3.5-4B 有 2 页匹配超时回退，'
+            '真实 PaddleOCR-VL-1.6 有 1 页。合成集与训练共享模板和内容包，只作域内诊断。</p>')
+    if official.get('provenance'):
+        p = official['provenance']
+        out += f'<p class="note">官方集实测来源：{e(p.get("run"))}；标注 SHA-256：<code>{e(p.get("gt_sha256"))}</code></p>'
+    pilot_path = D / 'portal_src/pilot_qwen35.json'
+    pilot = json.loads(pilot_path.read_text()) if pilot_path.exists() else {'runs': []}
+    baseline = {'official1651': official['models'].get('Qwen3.5-4B'),
+                'synthetic1980': synth.get('Qwen3.5-4B'), 'real1883': (real or {}).get('Qwen3.5-4B')}
+    prows = [['<b>原始 Qwen3.5-4B</b>', '原始模型', *[score_cell(baseline[k]) for k in baseline]]]
+    for run in pilot.get('runs', []):
+        values = []
+        for dataset, ref in baseline.items():
+            result = run.get('results', {}).get(dataset)
+            value = score_cell(result)
+            if result and result.get('overall') is not None and ref and ref.get('overall') is not None:
+                value += f' <span class="note">({result["overall"] - ref["overall"]:+.2f})</span>'
+            values.append(value)
+        prows.append([f'<b>{e(run["label"])}</b>', e(run.get('status', '待开训')), *values])
+    out += '<h3>Qwen3.5-4B 试点前后对比</h3>' + table(
+        ['实验', '当前状态', '官方 OmniDocBench ↑', '多语言合成 ↑', '多语言真实 ↑'], prows, num_cols=(2, 3, 4))
+    out += f'<p class="note">{e(pilot.get("note", "微调结果只在训练完成、checkpoint 核验和同配置评测通过后填入。"))}</p>'
+    reference_path = D / 'portal_src/official_odb_reference.json'
+    if reference_path.exists():
+        refs = json.loads(reference_path.read_text())
+        rrows = [[e(m['_model']), fmt(m['overall'], 2)] for name, m in refs.items() if not name.startswith('_')]
+        out += ('<details><summary>查看官方公开榜单参考分（与本次实测分开）</summary>' +
+                table(['官方发布模型 / 流程', '官方公开综合分 ↑'], rrows, num_cols=(1,)) +
+                f'<p class="note">来源：<a href="https://github.com/opendatalab/OmniDocBench">OmniDocBench README</a>；'
+                f'记录日期 {e(refs.get("_retrieved"))}，v1.6_full / 1651 页。Paddle 官方流程与这里的 XY-cut 复现不同，'
+                '这些参考分不参与本次微调增益计算。</p></details>')
+    return out
+
+
 def build_benchmark(portal):
     rep = json.loads((D / "bench/runs/bench1980/report.json").read_text())
     sub = {k: json.loads((D / f"bench/runs/{k}/report.json").read_text())["models"] for k in ("bench900", "bench1080")}
@@ -439,13 +493,15 @@ def build_benchmark(portal):
                       bucket_table(real, "sdd_doc_type", TYPE_ZH, metric="text", order=list(TYPE_ZH)))
     else:
         real_html = "<p class='note'>真实评测集的标注完成后在此打分（7 个模型 + 标注自检 + 留一法）。</p>"
+    comparison = three_dataset_table(M, real)
     body = f"""
 <section><h1>模型评测</h1>
-<p class="sub">同一套 OmniDocBench 官方口径，比较 7 个文档解析模型在 SynthDoG-Doc 合成页（22 种语言 × 9 类版面，1980 页）和真实评测集上的表现。</p>
+<p class="sub">比较 7 个文档解析模型在官方 OmniDocBench、多语言合成、多语言真实三套评测集上的表现，并跟踪 Qwen3.5-4B 微调前后的变化。</p>
 <div class="kpis"><div class="kpi"><b>1980</b>合成评测页（22 语 × 9 类，按成像分支分层）</div><div class="kpi"><b>7</b>个模型</div>
 <div class="kpi"><b>{M['gt-oracle']['overall']:.2f}</b>标注自检分（拿标注当答案打分，验证流程）</div><div class="kpi"><b>{best:.2f}</b>最佳综合分（{e(best_name)}）</div></div></section>
+<section><h2>三套评测集总览</h2>{comparison}</section>
 <section><h2>总表（合成集）</h2>{main_tbl}
-<p class="note">综合分 = ((1 − 文本编辑距离) × 100 + 公式 CDM × 100 + 表格 TEDS × 100) / 3（OmniDocBench v1.5 口径，评分镜像 omnidocbench-eval:v16-flat1）。合成集由两批组成：旧 10 语 900 页（模板 v6）与新 12 语 1080 页（模板 v7），合在一起统一打分。“页级字符错误率”是补充指标：官方文本归一化会删掉组合附标（天城文元音符号、阿拉伯文标音符号等），这里保留它们、按整页阅读顺序计算。失败页（拒答、截断、超时）照常按空输出计分，不剔除；重试一次仍失败的页如实计 0。</p></section>
+<p class="note">综合分 = ((1 − 文本编辑距离) × 100 + 公式 CDM × 100 + 表格 TEDS × 100) / 3（评分镜像 omnidocbench-eval:v16-flat1），阅读顺序单列。合成集由两批组成：旧 10 语 900 页（模板 v6）与新 12 语 1080 页（模板 v7），合在一起统一打分。“页级字符错误率”是补充指标：官方文本归一化会删掉组合附标（天城文元音符号、阿拉伯文标音符号等），这里保留它们、按整页阅读顺序计算。失败或缺失页以空输出保留在评测分母中；截断页保留已生成的正文，不统一改为空输出。</p></section>
 <section><h2>分语言消融（合成集，综合分）</h2>{lang_tbl}
 <p class="note">红色 = 低于 80。MinerU2.5-Pro 与 PaddleOCR-VL-1.6 在阿拉伯文、乌尔都文（Nastaliq）、波斯文上掉到 56~73；Qwen3.8-27B 与三个 API 大模型在这三种语言上保持 87~96，Qwen3.5-4B 为 75~79。Claude Opus 5.5 的英文分被 9 页英文报纸拖低：这些页两次请求都被网关拦截（输出内容过滤 / 流中断），按规则计为空输出。</p></section>
 <section><h2>分文档类型（文本得分）</h2>{type_tbl}
@@ -462,7 +518,7 @@ def build_benchmark(portal):
 <div class="card"><h3>口径要点</h3><ul>
 <li>页眉、页脚、页码按 OmniDocBench 规则不计分；图注照常转写。</li>
 <li>修正了合成标注中关系字段名（relation → relation_type）与官方不一致的问题，否则评分器报错。</li>
-<li>网关并发上限导致的失败（Concurrency limit）属于基础设施问题，原样重试；模型自身的拒答、截断、内容过滤只重试一次，结果如实计分。</li></ul></div></div></section>
+<li>本轮新增评测只重试基础设施故障；拒答、内容过滤、截断和空输出作为模型结果保留，不重试。既有合成 / 真实基线曾采用历史重试策略，保留首次与最终状态，不能将其视为完全相同的请求策略。</li></ul></div></div></section>
 """
     page(portal, "benchmark.html", "模型评测", body)
 

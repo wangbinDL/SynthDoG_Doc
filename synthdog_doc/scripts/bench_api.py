@@ -44,13 +44,25 @@ _lock = threading.Lock()
 
 def classify_error(msg):
     m = msg.lower()
-    if "model refused" in m or "stop=refusal" in m or "content_filter" in m or "stop=blocked" in m or "safety" in m:
+    if any(marker in m for marker in ("model refused", "stop=refusal", "content_filter",
+                                     "content filtering", "stop=blocked", "safety")):
         return "refused"
     if "max_tokens" in m or "length" in m:
         return "truncated"
     if "empty response" in m:
         return "empty"
     return "error"
+
+
+def transient_error(message):
+    """Recognize transport/service errors without reopening terminal refusals."""
+    m = message.lower()
+    if classify_error(message) != "error" or "http 403" in m or "http 401" in m:
+        return False
+    return any(v in m for v in ("http 429", "http 500", "http 502", "http 503", "http 504",
+                                "timed out", "timeout", "connection reset", "connection refused",
+                                "urlerror", "concurrency limit", "serviceunavailableexception")) or (
+        "upstream_error" in m and "upstream request failed" in m)
 
 
 def run_one(img, model, effort, max_tokens, timeout):
@@ -74,9 +86,7 @@ def run_one(img, model, effort, max_tokens, timeout):
     except Exception as e:  # noqa: BLE001
         msg = str(e)
         status = classify_error(msg)
-        transient = any(v in msg.lower() for v in
-                        ("http 429", "http 500", "http 502", "http 503", "http 504", "timed out",
-                         "timeout", "connection reset", "connection refused", "urlerror", "concurrency limit"))
+        transient = transient_error(msg)
         return {"status": status, "response": "", "error": msg[:500], "sec": round(time.time() - t0, 1),
                 "retryable": status == "error" and transient}
 
@@ -104,15 +114,25 @@ def is_image_request_error(row):
         marker in error for marker in ('image dimensions exceed', 'image exceeds 10 mb maximum'))
 
 
-def completed_ids(out, repair_image_errors=False):
+def completed_ids(out, repair_image_errors=False, repair_transient_errors=False, max_attempts=3):
     done = set()
+    attempts = {}
     if out.exists():
         for line in out.read_text().splitlines():
             row = json.loads(line)
+            rid = row["record_id"]
+            attempts[rid] = attempts.get(rid, 0) + 1
+            if (row.get("status") in ("ok", "truncated", "refused", "empty")
+                    or classify_error(row.get("error", "")) == "refused"):
+                done.add(rid)
+                continue
             if repair_image_errors and is_image_request_error(row):
                 continue
+            if repair_transient_errors and transient_error(row.get("error", "")):
+                continue
             if row.get("status") in ("ok", "truncated", "refused", "empty") or row.get("retryable") is False:
-                done.add(row["record_id"])
+                done.add(rid)
+    done.update(rid for rid, count in attempts.items() if count >= max_attempts)
     return done
 
 
@@ -129,6 +149,8 @@ def main():
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--repair-image-errors", action="store_true",
                     help="Repair only previous HTTP 400 image-size errors; never retry a model refusal.")
+    ap.add_argument("--repair-transient-errors", action="store_true",
+                    help="Reclassify explicit service-unavailable/upstream-error records; refusals remain terminal.")
     a = ap.parse_args()
 
     pages = page_inputs(a.manifest, a.images)
@@ -136,7 +158,8 @@ def main():
         pages = pages[:a.limit]
     out = Path(a.out)
     out.parent.mkdir(parents=True, exist_ok=True)
-    done = completed_ids(out, repair_image_errors=a.repair_image_errors)
+    done = completed_ids(out, repair_image_errors=a.repair_image_errors,
+                         repair_transient_errors=a.repair_transient_errors)
     todo = [(name, path) for name, path in pages if name not in done]
     print(f"{a.model}: {len(pages)} pages, {len(done)} completed, {len(todo)} to run", flush=True)
 

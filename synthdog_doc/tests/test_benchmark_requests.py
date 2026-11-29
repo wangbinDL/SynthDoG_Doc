@@ -101,3 +101,28 @@ def test_connection_refused_is_not_a_model_refusal():
 def test_mineru_official_names_with_dots_are_not_stripped_twice():
     assert bench_collect.page_of({'record_id': 'PPT_11.2013_page_029',
                                   'image_path': '/images/PPT_11.2013_page_029.png'}) == 'PPT_11.2013_page_029'
+    assert bench_collect.page_of({'record_id': 'PPT_11.2013_page_029'}) == 'PPT_11.2013_page_029'
+
+
+def test_vllm_length_finish_preserves_partial_text_and_records_truncation():
+    row = {'finish_reason': 'length', 'response': 'partial text'}
+    assert bench_collect.status_of(row) == 'truncated'
+    assert bench_collect.response_of(row) == 'partial text'
+
+
+def test_service_failure_repair_is_bounded_and_cannot_reopen_policy_blocks(tmp_path):
+    out = tmp_path / 'raw.jsonl'
+    service = "stream error: {'message': 'Upstream request failed', 'type': 'upstream_error'}"
+    blocked = 'Output blocked by content filtering policy'
+    rows = [
+        {'record_id': 'service.png', 'status': 'error', 'retryable': False, 'error': service},
+        {'record_id': 'blocked.png', 'status': 'error', 'retryable': False, 'error': blocked},
+        {'record_id': 'auth.png', 'status': 'error', 'retryable': False, 'error': 'HTTP 403'},
+    ]
+    rows.extend(dict(rows[0], record_id='bounded.png') for _ in range(3))
+    out.write_text(''.join(json.dumps(r) + '\n' for r in rows))
+    assert bench_api.completed_ids(out, repair_transient_errors=True) == {
+        'blocked.png', 'auth.png', 'bounded.png'}
+    assert bench_api.classify_error(blocked) == 'refused'
+    assert bench_api.transient_error(service)
+    assert not bench_api.transient_error(blocked)
