@@ -205,9 +205,14 @@ def build_fineweb(lang, src, out):
     return st
 
 
-def one(lang, src, out, exclude):
+def one(lang, src, out, exclude, parts=("finepdfs", "fineweb")):
     t0 = time.time()
-    res = {"lang": lang, "finepdfs": build_finepdfs(lang, src, out, exclude)}
+    res = {"lang": lang}
+    if "finepdfs" in parts:
+        res["finepdfs"] = build_finepdfs(lang, src, out, exclude)
+    if "fineweb" not in parts:
+        res["sec"] = round(time.time() - t0, 1)
+        return res
     try:
         res["fineweb"] = build_fineweb(lang, src, out)
     except Exception as e:  # noqa: BLE001
@@ -224,6 +229,7 @@ def main():
     ap.add_argument("--langs", default="all")
     ap.add_argument("--exclude", default="", help="file with one FinePDFs document id per line (eval set)")
     ap.add_argument("--workers", type=int, default=12)
+    ap.add_argument("--parts", default="finepdfs,fineweb", help="fineweb only: the web pool of a language with new shards")
     a = ap.parse_args()
     langs = list(FINEPDFS) if a.langs == "all" else a.langs.split(",")
     exclude = set(Path(a.exclude).read_text().split()) if a.exclude and Path(a.exclude).exists() else set()
@@ -232,7 +238,7 @@ def main():
     langs = [lg for lg in langs if lg not in stats]
     print("to build:", langs, flush=True)
     with ProcessPoolExecutor(a.workers) as ex:
-        futs = {ex.submit(one, lg, a.src, a.out, exclude): lg for lg in langs}
+        futs = {ex.submit(one, lg, a.src, a.out, exclude, tuple(a.parts.split(","))): lg for lg in langs}
         for f in as_completed(futs):
             lg = futs[f]
             try:
