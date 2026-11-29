@@ -5,6 +5,10 @@ MODULES = {"paper_single": "paper", "paper_double": "paper", "newspaper": "newsp
            "book": "book", "magazine": "magazine", "textbook": "textbook", "report": "report"}
 
 
+def module(doc_type):
+    return importlib.import_module(f"synthdog_doc.doctypes.{MODULES[doc_type]}")
+
+
 def make(doc_type, lang, rng, version=0):
     mod = importlib.import_module(f"synthdog_doc.doctypes.{MODULES[doc_type]}")
     if MODULES[doc_type] == "paper":

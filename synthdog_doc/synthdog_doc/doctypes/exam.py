@@ -5,6 +5,7 @@ v1 (after judge round 1): one marks style per paper with locale plural rules, co
 cleaned matching tasks, localized true/false, figures only for math/physics, section heads kept with their
 first question, leftover space filled by growing the last answer area, more header / emblem variants.
 """
+import random
 import re
 
 from .. import blocks as B
@@ -86,10 +87,15 @@ class ExamPage(Doc):
     def __init__(self, rng, lang, version=0):
         super().__init__("exam", lang, rng, version)
         # English-as-a-foreign-language papers would put English text on a non-English page: skip them
-        pool = [p for p in C.packs(lang, "exam") if not _EFL.search(str(p.get("subject", "")))]
-        self.pack = rng.choice(pool) if pool else {"sections": []}
+        A = C.ALLOC if C.streaming() else None
+        if A:
+            # no-reuse mode: one pack = one exam paper over consecutive pages (stream.py)
+            self.pack = C.pack_index(lang, A["pack_kind"])[A["pack_idx"]]
+        else:
+            pool = [p for p in C.packs(lang, "exam") if not _EFL.search(str(p.get("subject", "")))]
+            self.pack = rng.choice(pool) if pool else {"sections": []}
         self.landscape = self.page["orientation"] == "l"
-        self.first = rng.random() < 0.4
+        self.first = (A.get("page_i", 0) == 0) if A else rng.random() < 0.4
         self.meta.update(page_role="first" if self.first else "continuation", pack=self.pack.get("_idx"),
                          layout="double_column" if self.landscape else "single_column")
 
@@ -114,6 +120,15 @@ class ExamPage(Doc):
         alt = list(C.locale(self.lang).get("option_labels_alt") or labs)
         s["opt_labels"] = labs if r.random() < 0.6 else alt
         s["opt_fmt"] = r.choice(["{}.", "({})", "{})", "{}"])
+        A = C.ALLOC if C.streaming() else None
+        if A:
+            # one paper over several pages: the same header style and numbering / option / marks conventions
+            dr = random.Random(A["doc_seed"])
+            s.update(head=dr.choice(HEADER_STYLES), num=dr.choice(NUM_STYLES),
+                     marks_pos=dr.choice(["right", "right", "inline", "margin", "none"]),
+                     marks_fmt=dr.choice(["bracket_num", "paren_word", "bracket_word", "paren_num"]),
+                     section_box=dr.choice(["none", "bar", "box", "underline", "caps"]),
+                     opt_labels=labs if dr.random() < 0.6 else alt, opt_fmt=dr.choice(["{}.", "({})", "{})", "{}"]))
         s["watermark"] = r.random() < 0.06
         s["emblem"] = r.choice(["none", "none", "seal", "shield", "crest"])
         s["ink"] = "#111"
@@ -398,13 +413,19 @@ class ExamPage(Doc):
         secs = self.pack.get("sections") or []
         n_total = sum(len(sec.get("questions") or []) for sec in secs)
         qpp = (10 if self.landscape else 6) * (1.4 if ncol == 2 else 1.0)   # questions per page (estimate)
-        start_sec = 0 if self.first else r.randint(0, max(0, len(secs) - 1))
-        skip0 = 0
-        if not self.first and start_sec < len(secs) and len(secs[start_sec].get("questions") or []) > 2:
-            skip0 = r.randint(0, len(secs[start_sec].get("questions") or []) // 2)
-        q_first = 1 + sum(len(sec.get("questions") or []) for sec in secs[:start_sec]) + skip0
-        pg = 1 if self.first else max(2, 1 + int((q_first - 1 + qpp * 0.4) // qpp) + 1)
-        tot = max(pg + 1, pg + int(max(0, n_total - q_first) // qpp) + r.randint(0, 1))
+        A = C.ALLOC if C.streaming() else None
+        if A:
+            pg = A.get("page_i", 0) + 1
+            left = sum(1 for it in A["items"] if it["kind"] == "q")
+            tot = max(pg, pg + int(max(0, left - qpp) // qpp) + (1 if left > qpp else 0))
+        else:
+            start_sec = 0 if self.first else r.randint(0, max(0, len(secs) - 1))
+            skip0 = 0
+            if not self.first and start_sec < len(secs) and len(secs[start_sec].get("questions") or []) > 2:
+                skip0 = r.randint(0, len(secs[start_sec].get("questions") or []) // 2)
+            q_first = 1 + sum(len(sec.get("questions") or []) for sec in secs[:start_sec]) + skip0
+            pg = 1 if self.first else max(2, 1 + int((q_first - 1 + qpp * 0.4) // qpp) + 1)
+            tot = max(pg + 1, pg + int(max(0, n_total - q_first) // qpp) + r.randint(0, 1))
         zones = []
         if s["side_strip"]:
             sx = W - mx * 0.6 - strip_w if self.rtl else mx * 0.6
@@ -427,6 +448,17 @@ class ExamPage(Doc):
             zones.append(B.zone(x0, top - body_px * 1.9, cw, body_px * 1.6, f'<div class="rhrow">{rh}</div>'))
         flow = [head_float] if head_float else []
         qn = 1
+        if A:
+            for it in A["items"]:
+                if it["kind"] == "tail":
+                    flow.append(B.tail_para(it))
+                    continue
+                sec = secs[it["si"]]
+                qh = self.question(it["qn"], sec["questions"][it["qi"]])
+                if it.get("head"):
+                    qh = f'<div class="secwrap">{self.section_head(sec, it["qn"], it["qn"])}{qh}</div>'
+                flow.append(B.with_src(qh, it["src"]))
+            secs = []
         for si, sec in enumerate(secs):
             qs = sec.get("questions") or []
             if si < start_sec:
@@ -442,7 +474,7 @@ class ExamPage(Doc):
                 flow.append(qh)
                 qn += 1
         same = [p for p in C.packs(self.lang, "exam") if p.get("subject") == self.pack.get("subject")
-                and p is not self.pack]
+                and p is not self.pack] if not A else []
         if same and self.version < 4:
             # the paper continues with more sections of the same subject (numbering continues)
             other = r.choice(same)
@@ -554,6 +586,18 @@ table.mtbl td{{padding:0.1em 0.8em 0.1em 0.2em;vertical-align:top;}}
 .wmt{{transform:rotate(-30deg);font-size:{body_px * 4.5:.1f}px;color:rgba(0,0,0,0.07);font-weight:800;white-space:nowrap;}}
 .katex{{direction:ltr;unicode-bidi:isolate;}}
 """
+
+
+def stream_items(rng, lang, version, doc_type):
+    """Ordered questions of one exam paper with their printed numbers; the first question of a section carries the
+    section heading."""
+    pk = C.pack_index(lang, C.ALLOC["pack_kind"])[C.ALLOC["pack_idx"]]
+    items, qn = [], 1
+    for si, sec in enumerate(pk.get("sections") or []):
+        for qi, _ in enumerate(sec.get("questions") or []):
+            items.append({"kind": "q", "si": si, "qi": qi, "qn": qn, "head": qi == 0})
+            qn += 1
+    return items
 
 
 def make(rng, lang, version=0):

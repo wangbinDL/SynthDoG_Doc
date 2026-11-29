@@ -7,6 +7,7 @@ import json
 import mimetypes
 import os
 import random
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -124,30 +125,55 @@ def gemini_model_for_key(name="mid", logical="gemini-4-argon"):
     return logical
 
 
+_RATE = {}   # model -> [lock, next free send time, interval]
+
+
+def set_rate(model, rps):
+    """Client-side request pacing for a model in this process (gateway RPS limits answer bursts with HTTP 429)."""
+    _RATE[model] = [threading.Lock(), 0.0, 1.0 / rps]
+
+
+def _pace(model):
+    r = _RATE.get(model)
+    if r:
+        with r[0]:
+            t = max(time.time(), r[1])
+            r[1] = t + r[2]
+        time.sleep(max(0.0, t - time.time()))
+
+
 def is_claude(model):
     return model.startswith("claude") or "opus" in model or "fable" in model or "sonnet" in model
 
 
 def call(model, prompt, images=(), system=None, max_tokens=8000, effort=None, key="main",
-         timeout=900, retries=4, temperature=None):
-    """Return (text, meta). images: list of file paths (sent in order before the prompt text)."""
+         timeout=900, retries=4, temperature=None, json_mode=False):
+    """Return (text, meta). images: list of file paths (sent in order before the prompt text).
+    json_mode: ask an OpenAI-protocol model for a syntactically valid JSON object (response_format json_object)."""
     k, base = key_and_base(key)
     last = None
-    for attempt in range(retries):
+    attempt = rate_waits = 0
+    while attempt < retries:
+        _pace(model)
         try:
             if is_gemini(model):
                 return _gemini(base, k, model, prompt, images, system, max_tokens, effort, timeout, temperature)
             if is_claude(model):
                 return _claude(base, k, model, prompt, images, system, max_tokens, effort, timeout, temperature)
-            return _openai(base, k, model, prompt, images, system, max_tokens, effort, timeout, temperature)
+            return _openai(base, k, model, prompt, images, system, max_tokens, effort, timeout, temperature, json_mode)
         except urllib.error.HTTPError as e:
             body = e.read().decode("utf-8", "replace")[:400]
             last = f"HTTP {e.code}: {body}"
             if e.code in (400, 401, 403, 404) and not (is_gemini(model) and "API key not valid" in body):
                 break                          # (the Gemini gateway intermittently answers a valid key with this 400)
+            if e.code == 429 and "RPS limit" in body and rate_waits < 60:
+                rate_waits += 1                        # request-rate limit: a short pause, not counted as an attempt
+                time.sleep(1 + random.random() * 2)
+                continue
         except Exception as e:  # noqa: BLE001
             last = repr(e)
         time.sleep(min(90, 4 * 2 ** attempt + random.random() * 3))
+        attempt += 1
     raise RuntimeError(f"{model} failed: {last}")
 
 
@@ -193,7 +219,7 @@ def _claude(base, k, model, prompt, images, system, max_tokens, effort, timeout,
     return text, {"model": seen or model, "stop": stop, "usage": usage}
 
 
-def _openai(base, k, model, prompt, images, system, max_tokens, effort, timeout, temperature):
+def _openai(base, k, model, prompt, images, system, max_tokens, effort, timeout, temperature, json_mode=False):
     msgs = []
     if system:
         msgs.append({"role": "system", "content": system})
@@ -214,6 +240,8 @@ def _openai(base, k, model, prompt, images, system, max_tokens, effort, timeout,
         body["reasoning_effort"] = effort
     if temperature is not None and "astra" not in model and "sol" not in model:
         body["temperature"] = temperature
+    if json_mode:
+        body["response_format"] = {"type": "json_object"}
     req = urllib.request.Request(f"{base}/v1/chat/completions", data=json.dumps(body).encode(), method="POST",
                                  headers={"content-type": "application/json", "authorization": f"Bearer {k}",
                                           "accept": "text/event-stream", "x-fr-strict": "1"})
