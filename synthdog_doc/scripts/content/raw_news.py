@@ -27,6 +27,14 @@ NEWS_PATH = re.compile(r"/(19|20)\d\d/[01]?\d/|/news/|/article|/story/|/stories/
                        r"/business/|/sport|/culture/|/society/|/local/|/region|/\d{6,}|\.html?$|/haber|/noticia|"
                        r"/actualit|/nachrichten|/notizie|/berita|/khabar|/samachar|/news-", re.I)
 BAD_PATH = re.compile(r"/tag/|/tags/|/category/|/search|/author/|/page/\d|/forum|/shop|/product|/login|/wiki/", re.I)
+# sites the news editor rejected most often in the 2M rehearsal (wave w01, 2026-11-30: travel / price comparison, Q&A,
+# document hosting, shops, blogs, report stores) -- they matched the national-TLD + article-path rule, not news
+NON_NEWS_HOST = re.compile(r"tripadvisor|docplayer|slideplayer|jetcost|hotelscombined|superprof|emagister|"
+                           r"iask\.sina|oshiete\.goo|okwave|qa\.mamari|chiebukuro|zhidao\.baidu|wenwen|answers\.|"
+                           r"amazon\.|ebay\.|rakuten\.|aliexpress|kyobobook|reportworld|reportshop|happycampus|"
+                           r"pensador|decitre|buch7|mamiweb|vogelforen|infourok|findpatent|doktornarabote|become\.co\.jp|"
+                           r"ubook\.reader|book\.tianya|mypaper\.pchome|promotions\.co\.th|giraitalia|honestdocs|"
+                           r"(^|\.)blogs?\.|classic-blog|screensavers|mp3\.zing", re.I)
 
 
 def host_of(url):
@@ -40,7 +48,7 @@ def host_of(url):
 def is_news(url, lang):
     L = LANGS[lang]
     h = host_of(url)
-    if not h or BAD_PATH.search(url):
+    if not h or BAD_PATH.search(url) or NON_NEWS_HOST.search(h):
         return False
     if any(h == d or h.endswith("." + d) for d in L.news_domains):
         return True
