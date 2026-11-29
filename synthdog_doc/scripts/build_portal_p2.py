@@ -502,6 +502,10 @@ def three_dataset_table(synth, real):
     pilot_path = D / 'portal_src/pilot_qwen35.json'
     pilot = json.loads(pilot_path.read_text()) if pilot_path.exists() else {'runs': []}
     out += '<h3 id="pilot-compare">Qwen3.5-4B：三组训练 × 两种预测方式</h3>' + pilot_comparison_table(pilot)
+    if pilot.get('progress_snapshot'):
+        progress = pilot['progress_snapshot']
+        freshness = '状态观测已过期，等待刷新' if progress.get('stale') else '运行状态核验时间'
+        out += f'<p class="note">{e(freshness)}：{e(progress["observed_at"])}。步数到顶后仍须通过存点与数据消费验收。</p>'
     out += f'<p class="note">{e(pilot.get("note", "微调结果只在训练完成、checkpoint 核验和同配置评测通过后填入。"))}</p>'
     out += ('<p class="note">括号内为相对同种预测方式原始模型的分差。只有数据版本、标注、评分器、'
             '生成设置和页数全部一致且完成核验时才显示分差；尚未完成的项显示“待测”。'

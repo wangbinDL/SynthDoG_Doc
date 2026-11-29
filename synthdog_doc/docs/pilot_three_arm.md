@@ -68,3 +68,5 @@ python3 synthdog_doc/scripts/freeze_pilot_eval.py \
 本轮持续状态、真实 rjob 名和证据在 `/data/synthdog-doc/pilot-20261128/PROGRESS.md`；运行日志/小摘要放 `/data`，大产物在 `/mnt/wangbin02-jfs/processed/synthdog_doc/pilot-20261128-v1/`。
 先核对该状态文件、tmux、任务终态和产物，再重试，防止重复提交。
 当前代码的 CPU 契约测试不能替代真实 GPU 冒烟、最终存点完整性和全量消费核对。未通过这些检查不得发布微调结论。
+
+网页训练状态从同一个任务监视器的观测生成，通常每三分钟刷新，注明观测时间；超过五分钟的旧观测显式标记过期。训练步数到顶、平台退出和存点/数据消费验收分开显示，失败状态不被已有步数或验收文件遮盖。分数仍只从独立核验的评分记录发布。

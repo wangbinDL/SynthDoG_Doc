@@ -1,0 +1,80 @@
+"""Project observed pilot job states without equating steps with acceptance."""
+import datetime
+
+ARMS = {'A_real_synth': 'a', 'B_synth': 'b', 'C_synth_elements': 'c'}
+
+
+def failed(task):
+    return ((task.get('platform') or {}).get('phase') in ('Failed', 'Stopped') or
+            any(task.get(key) is not None and str(task[key]) != '0'
+                for key in ('business_exit', 'client_exit')))
+
+
+def accepted(task, status):
+    return (task.get('artifact_status') == status and
+            str(task.get('business_exit')) == '0' and str(task.get('client_exit')) == '0')
+
+
+def arm_status(tasks, letter):
+    train = tasks.get('train_arm_' + letter, {})
+    acceptance = tasks.get('accept_arm_' + letter, {})
+    evaluation = tasks.get('eval_arm_' + letter, {})
+    for label, task in [('训练', train), ('训练验收', acceptance), ('评测推理', evaluation)]:
+        if failed(task):
+            return label + '任务未成功，正在核查'
+    phase = (train.get('platform') or {}).get('phase')
+    evaluation_phase = (evaluation.get('platform') or {}).get('phase')
+    if evaluation.get('artifact_status') == 'inference_complete':
+        return '预测产物已生成，正在核验评分'
+    if evaluation_phase == 'Running':
+        shards = evaluation.get('progress') or {}
+        complete = sum(value.get('stage') == 'complete' for value in shards.values())
+        return f'评测推理中；完成 {complete} / 8 个分片'
+    if evaluation_phase in ('Pending', 'Starting', 'Queued'):
+        return '训练已验收，评测等待卡位'
+    if accepted(acceptance, 'training_accepted'):
+        if phase != 'Succeeded' or str(train.get('client_exit')) != '0':
+            return '已有验收记录，训练终态待核对'
+        return '训练及存点验收通过，等待评测'
+    steps = train.get('training_steps')
+    if steps is not None:
+        if (not isinstance(steps, list) or len(steps) != 2 or
+                any(type(value) is not int for value in steps) or
+                not 0 <= steps[0] <= steps[1] or steps[1] <= 0):
+            raise ValueError('invalid observed optimizer-step budget')
+        if steps[0] == steps[1]:
+            return f'已到 {steps[1]:,} 步，等待存点与数据消费验收'
+        if phase == 'Running':
+            return f'训练中：{steps[0]:,} / {steps[1]:,} 步'
+        return f'最近进度 {steps[0]:,} / {steps[1]:,} 步；运行状态待核对'
+    if phase == 'Succeeded':
+        return '训练任务已退出，等待存点与数据消费验收'
+    if phase == 'Running':
+        return '已分配训练节点，核验输入或加载模型中'
+    if phase in ('Pending', 'Starting', 'Queued') or train.get('tmux_alive'):
+        return '训练已提交，等待整机卡位'
+    if tasks.get('prepare_formal_configs', {}).get('artifact_status') == 'formal_launches_verified':
+        return '训练输入已验收，等待前序任务与卡位'
+    if tasks.get('freeze', {}).get('artifact_status') == 'frozen':
+        return '数据已冻结，正在核验最终训练文件'
+    if accepted(tasks.get('accept_long_canary', {}), 'long_canary_accepted'):
+        return '训练数据整理中；长样本训练验证已通过'
+    return '训练准备中，等待数据与长样本验证'
+
+
+def project_progress(snapshot, now=None, max_age_seconds=300):
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    observed = datetime.datetime.fromisoformat(snapshot['observed_at'].replace('Z', '+00:00'))
+    if now.tzinfo is None or observed.tzinfo is None:
+        raise ValueError('progress observations require explicit time zones')
+    age = (now - observed).total_seconds()
+    if age < -60:
+        raise ValueError('progress snapshot is unexpectedly in the future')
+    stale = age > max_age_seconds
+    statuses = {arm: arm_status(snapshot.get('tasks', {}), letter)
+                for arm, letter in ARMS.items()}
+    if stale:
+        statuses = {arm: '状态观测已过期；上次：' + value for arm, value in statuses.items()}
+    local = datetime.timezone(datetime.timedelta(hours=8))
+    return {'observed_at': observed.astimezone(local).isoformat(),
+            'stale': stale, 'arms': statuses}
