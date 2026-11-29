@@ -17,7 +17,7 @@ fi
 rm -f $Q/STOP
 for j in $(ls $Q/run/ 2>/dev/null | grep '\.sh$'); do     # orphans of a dead worker
   b=${j%.sh}
-  mv $Q/run/$j $Q/done/$j; [ -e $Q/run/$b.log ] && mv $Q/run/$b.log $Q/done/$b.log
+  mv -f $Q/run/$j $Q/done/$j; [ -e $Q/run/$b.log ] && mv -f $Q/run/$b.log $Q/done/$b.log
   echo 97 > $Q/done/$b.rc
   echo "JOB_ORPHANED $b rc=97 $(date)" | tee -a $Q/worker.log
 done
@@ -29,9 +29,9 @@ while [ ! -e $Q/STOP ]; do
   j=$(ls $Q/todo/ 2>/dev/null | grep '\.sh$' | sort | head -n 1)
   if [ -z "$j" ]; then sleep 5; continue; fi
   b=${j%.sh}
-  mv $Q/todo/$j $Q/run/$j 2>/dev/null || continue
+  mv -f $Q/todo/$j $Q/run/$j 2>/dev/null || continue
   echo "JOB_START $b $(date)" >> $Q/worker.log
-  setsid bash $Q/run/$j > $Q/run/$b.log 2>&1 &          # own process group: KILL takes the job and all its children
+  setsid bash $Q/run/$j > $Q/run/$b.log 2>&1 < /dev/null &          # own process group: KILL takes the job and all its children
   pid=$!
   while kill -0 $pid 2>/dev/null; do
     if [ -e $Q/KILL ] && [ "$(cat $Q/KILL 2>/dev/null)" = "$b" ]; then
@@ -43,8 +43,8 @@ while [ ! -e $Q/STOP ]; do
   done
   wait $pid
   rc=$?
-  mv $Q/run/$b.log $Q/done/$b.log
-  mv $Q/run/$j $Q/done/$j
+  mv -f $Q/run/$b.log $Q/done/$b.log      # -f: never ask (a 10-minute hang in canary w03 looked like mv waiting
+  mv -f $Q/run/$j $Q/done/$j              # for an overwrite answer on the session's terminal)
   echo $rc > $Q/done/$b.rc
   echo "JOB_END $b rc=$rc $(date)" >> $Q/worker.log
 done
