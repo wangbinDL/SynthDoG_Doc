@@ -29,6 +29,10 @@ MAX_PAGES = {"paper": 10, "exam": 8, "ppt": 14, "report": 8, "lesson": 6, "featu
 # split over the chunks in proportion to their demand (scaled down when a language has fewer stories than that).
 MAG_PAGES = {"briefs": 0.08, "contents": 0.07, "adpage": 0.05}
 STORIES = {"newspaper": 14, "briefs": 6, "contents": 14, "feature_filler": 1}
+# document units offered per shard = budget / pages per doc x slack; book documents (free: library text, no LLM) get
+# more, since their length varies most by language (2M canary: th / it / zh-Hans book shards ran out of documents at
+# 84-95 % of their pages with 1.3)
+SLACK_KIND = {"prose": 1.5}
 
 
 def pid(lang, kind, row):
@@ -104,7 +108,7 @@ def main():
                                            for j in range(k)]
                             n_story += k * STORIES.get(role, 0)
                         n_doc_pages = budget - len(page_units)
-                    n_units = max(1, int(round(n_doc_pages / PAGES_PER_DOC[kind] * a.slack)))
+                    n_units = max(1, int(round(n_doc_pages / PAGES_PER_DOC[kind] * SLACK_KIND.get(kind, a.slack))))
                     units = []
                     for k in range(n_units):
                         if not free[kind]:

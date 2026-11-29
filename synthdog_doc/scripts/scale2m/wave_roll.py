@@ -136,7 +136,7 @@ def plan_offer(pages, chunk_pages, slack):
                 alone = {role: b * share for role, share in PS.MAG_PAGES.items()}
                 n_doc = b - sum(alone.values())
                 stories += sum(n * PS.STORIES.get(role, 0) for role, n in alone.items())
-            n_units = max(1, int(round(n_doc / PS.PAGES_PER_DOC[kind] * slack)))
+            n_units = max(1, int(round(n_doc / PS.PAGES_PER_DOC[kind] * PS.SLACK_KIND.get(kind, slack))))
             offer[kind] += n_units
             if t == "magazine":
                 stories += PS.STORIES["feature_filler"] * 2 * n_units
