@@ -57,9 +57,9 @@ def main():
     root, portal = Path(a.pages), Path(a.portal)
     man = [json.loads(x) for x in (root / "manifest.jsonl").read_text().splitlines() if x.strip()]
     docs = {(m["lang"], m["doc_type"], m["doc_id"]) for m in man}
-    cell_docs = collections.Counter((l, t) for l, t, _ in docs)
+    cell_docs = collections.Counter((lang, t) for lang, t, _ in docs)
     cell_pages = collections.Counter((m["lang"], m["doc_type"]) for m in man)
-    langs = sorted({m["lang"] for m in man}, key=lambda l: list(LANG_ZH).index(l) if l in LANG_ZH else 99)
+    langs = sorted({m["lang"] for m in man}, key=lambda lang: list(LANG_ZH).index(lang) if lang in LANG_ZH else 99)
     # coverage matrix
     rows = []
     for lg in langs:
@@ -70,11 +70,10 @@ def main():
             cells.append(f'<td class="n"><span class="{cls}">{nd} / {npg}</span></td>' if nd else '<td class="n weak">N/A</td>')
         rows.append(f"<tr><td><b>{e(LANG_ZH.get(lg, lg))}</b> {e(lg)}</td>{''.join(cells)}"
                     f"<td class='n'>{sum(cell_pages[(lg, t)] for t in TYPES)}</td></tr>")
-    cov = (f'<div class="scroll"><table class="t"><thead><tr><th>语言</th>'
+    cov = ('<div class="scroll"><table class="t"><thead><tr><th>语言</th>'
            + "".join(f"<th>{TYPE_ZH[t]}</th>" for t in TYPES) + "<th>页数</th></tr></thead><tbody>"
            + "".join(rows) + "</tbody></table></div>")
     full = sum(1 for k, v in cell_docs.items() if v >= 5)
-    open_dom = sum(1 for _, _, d in docs if False)
     doms = {}
     for m in man:
         doms[(m["lang"], m["doc_type"], m["doc_id"])] = m["domain"]
@@ -177,7 +176,7 @@ def main():
                                f"Kendall τ = <b>{tau:.2f}</b>（{k} 个模型）。</p><p class='note'>合成集（22 语 1980 页）：{e(order_s)}<br>"
                                f"真实集：{e(order_r)}</p>")
         langs_r = sorted({kk.split(": ")[1] for m in M.values() for kk in m["buckets"] if kk.startswith("sdd_lang: ")},
-                         key=lambda l: list(LANG_ZH).index(l) if l in LANG_ZH else 99)
+                         key=lambda lang: list(LANG_ZH).index(lang) if lang in LANG_ZH else 99)
         lr = []
         for n, m in M.items():
             cells = []
@@ -193,7 +192,7 @@ def main():
                              if v is not None else "<td class='n'>—</td>")
             lr.append(f"<tr><td><b>{e(m['display'])}</b></td>{''.join(cells)}</tr>")
         bench_html += ("<h3 style='margin-top:14px'>分语言</h3><div class='scroll'><table class='t'><thead><tr><th>模型</th>"
-                       + "".join(f"<th>{e(LANG_ZH.get(l, l))}</th>" for l in langs_r) + "</tr></thead><tbody>" + "".join(lr)
+                       + "".join(f"<th>{e(LANG_ZH.get(lang, lang))}</th>" for lang in langs_r) + "</tr></thead><tbody>" + "".join(lr)
                        + "</tbody></table></div><p class='note'>带 * 的格：该语种的页面里没有独立公式（或没有表格），三项综合分算不出来，取可用项的平均。红色 = 低于 80。</p>")
     # release package
     rel_html = "<p class='note'>发布包在标注完成后生成。</p>"
@@ -208,7 +207,7 @@ def main():
                     "<code>annotations/</code>（三位标注者原始答案，可做留一法）、英文数据卡 README。</p>")
     style = (portal / "index.html").read_text(encoding="utf-8")
     style = style[style.index("<style>"):style.index("</style>") + len("</style>")]
-    nav = "".join(f'<a href="{f}"{" class=\"on\"" if f == "evalset.html" else ""}>{t}</a>' for f, t in
+    nav = "".join('<a href="{}"{}>{}</a>'.format(f, ' class="on"' if f == "evalset.html" else '', t) for f, t in
                   [("p2.html", "第二阶段总览"), ("languages.html", "语言扩展"), ("datapool.html", "数据池"),
                    ("train.html", "训练数据"), ("benchmark.html", "模型评测"), ("evalset.html", "真实评测集"),
                    ("production.html", "批量生产")])
