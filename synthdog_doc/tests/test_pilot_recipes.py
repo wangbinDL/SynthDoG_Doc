@@ -17,6 +17,10 @@ from freeze_pilot_recipes import (  # noqa: E402
     balanced_plan, build_metadata, finish_bucket, source_fragments,
 )
 from prepare_pilot_synthetic import file_sha, schema  # noqa: E402
+from verify_pilot_recipe_files import (  # noqa: E402
+    check_recipe_budget, load_prompt_contract, verify_bucket,
+)
+import freeze_pilot_recipes as recipe_builder  # noqa: E402
 
 
 @pytest.mark.parametrize("size", [1, 7, 255, 256, 257, 205142])
@@ -156,3 +160,100 @@ def test_source_change_after_audit_fails_closed(frozen_plan):
         sid = db.execute("SELECT id FROM sources WHERE path=?", (str(source),)).fetchone()[0]
     with pytest.raises(AssertionError, match="target changed"):
         source_fragments((str(database), sid, str(root / "bad-delivery")))
+
+
+@pytest.fixture
+def final_bucket(frozen_plan):
+    root, database, _ = frozen_plan
+    output = root / "final-verification"
+    with sqlite3.connect(database) as db:
+        sources = [v[0] for v in db.execute("SELECT id FROM sources ORDER BY id")]
+    fragments = [f for sid in sources for f in source_fragments((str(database), sid, str(output)))]
+    result = finish_bucket((0, 0, [f for f in fragments if f["arm"] == 0 and f["bucket"] == 0],
+                            str(output)))
+    # Two-row toy shards test identity independently of the full-size mixing gate.
+    return output, database, 0, 0, result["files"], 8, False
+
+
+def test_final_recipe_verifier_matches_exact_plan_and_sampled_payloads(final_bucket):
+    result = verify_bucket(final_bucket)
+    assert result["rows"] == 32
+    assert len(result["files"]) == 16
+    assert result["sampled_image_rows"] == 32
+    assert sum(result["unique_task_counts"].values()) + result["tail_repeats"] == 32
+
+
+@pytest.mark.parametrize("corruption,reason", [
+    ("duplicate", "duplicate or unexpected occurrence"),
+    ("target", "prompt or target differs"),
+    ("image", "sampled image payload differs"),
+    ("task", "occurrence metadata differs"),
+])
+def test_final_verifier_rejects_equal_count_semantic_corruption(final_bucket, corruption, reason):
+    root, _, _, _, files, _, _ = final_bucket
+    part = files[0]
+    path = root / part["path"]
+    original = pq.read_table(path)
+    rows = original.to_pylist()
+    if corruption == "duplicate":
+        rows[1] = rows[0]
+    elif corruption == "target":
+        rows[0]["messages"][1]["content"] += " changed"
+    elif corruption == "image":
+        rows[0]["images"][0]["bytes"] += b"changed"
+    else:
+        rows[0]["element"] = "table"
+    pq.write_table(pa.Table.from_pylist(rows, schema=original.schema), path)
+    # Even if a new file hash were recorded, PLAN must reject changed semantics.
+    part["sha256"], part["bytes"] = file_sha(path), path.stat().st_size
+    with pytest.raises(ValueError, match=reason):
+        verify_bucket(final_bucket)
+
+
+def test_final_verifier_rejects_missing_file_population(final_bucket):
+    root, database, arm, bucket, files, samples, mixed = final_bucket
+    with pytest.raises(ValueError, match="missing planned occurrences"):
+        verify_bucket((root, database, arm, bucket, files[1:], samples, mixed))
+
+
+def test_final_verifier_checks_shard_mixing_separately_from_bucket_coverage(final_bucket):
+    with pytest.raises(ValueError, match="does not mix available source shards"):
+        verify_bucket((*final_bucket[:-1], True))
+
+
+@pytest.mark.parametrize("change", [
+    {"training_rows": 511}, {"tail_repeats": 256, "unique_rows": 256},
+    {"optimizer_steps": 3}, {"unique_rows": 499},
+])
+def test_final_budget_gate_rejects_wrong_training_contract(change):
+    recipe = {"unique_rows": 500, "training_rows": 512, "tail_repeats": 12, "optimizer_steps": 2}
+    check_recipe_budget(recipe)
+    with pytest.raises(ValueError, match="one pass"):
+        check_recipe_budget({**recipe, **change})
+
+
+def test_prompt_contract_binds_verifier_to_audited_prompt_bytes(tmp_path):
+    rows = [{"element": task, "prompt": prompt, "sha256": hashlib.sha256(prompt.encode()).hexdigest()}
+            for task, prompt in PROMPTS.items()]
+    path = tmp_path / "task-prompts.json"
+    path.write_text(json.dumps({"prompts": rows}))
+    assert set(load_prompt_contract(path, file_sha(path))) == set(PROMPTS)
+    rows[0]["prompt"] += "changed"
+    rows[0]["sha256"] = hashlib.sha256(rows[0]["prompt"].encode()).hexdigest()
+    path.write_text(json.dumps({"prompts": rows}))
+    with pytest.raises(ValueError, match="producer prompts differ"):
+        load_prompt_contract(path, file_sha(path))
+
+
+def test_producer_entry_refuses_to_reenter_a_published_recipe(tmp_path, monkeypatch):
+    output = tmp_path / 'published'
+    output.mkdir()
+    manifest = output / 'MANIFEST.json'
+    original = '{"status":"frozen"}'
+    manifest.write_text(original)
+    monkeypatch.setattr(recipe_builder.os.path, 'ismount', lambda _: True)
+    monkeypatch.setattr(sys, 'argv', ['freeze_pilot_recipes', '--root', str(tmp_path / 'inputs'),
+                                     '--out', str(output), '--run-dir', str(tmp_path / 'run')])
+    with pytest.raises(ValueError, match='published recipe directory is immutable'):
+        recipe_builder.main()
+    assert manifest.read_text() == original

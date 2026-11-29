@@ -379,6 +379,8 @@ def main():
     assert os.path.ismount("/mnt/wangbin02-jfs"), "JFS is not mounted"
     root, out, run = Path(args.root), Path(args.out), Path(args.run_dir)
     out.mkdir(parents=True, exist_ok=True)
+    if (out / "MANIFEST.json").exists():
+        raise ValueError("published recipe directory is immutable; choose a new output version")
     spec = {"code_sha256": file_sha(__file__), "input_root": str(root), "seed": SEED,
             "global_batch": GLOBAL_BATCH, "buckets": BUCKETS, "shards_per_bucket": SHARDS_PER_BUCKET,
             "audit_sha256": {f: file_sha(root / ("audit_" + f) / "MANIFEST.json")

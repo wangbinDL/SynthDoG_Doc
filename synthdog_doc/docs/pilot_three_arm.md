@@ -17,6 +17,8 @@
 
 - `audit_pilot_training.py`：CPU worker 全量解码训练图像，检查任务、布局范围、模型 tokenizer 长度、已知评测图文重合。
 - `freeze_pilot_recipes.py`：已知真实文档命中评测时排除同文档；处理同任务重复/答案冲突；冻结共同整页集合；物化 128 个等长且混合来源的分片。
+- `verify_pilot_recipe_files.py`：冻结后全量核对最终分片与 PLAN 的实例集合、任务、标签、提示词和补齐实例，复核每个文件摘要；每片固定抽检 8 处图像字节，不将抽检称作全量再次解码。
+- `pilot_verified_sft.py`：拿到 GPU 后复核训练文件、原模型和运行代码摘要，锁定 GBS256 与训练参数；训练全程持有共享锁，排除已登记生产器并发改写。三组配置必须填入实际验收生成的 `TRAINING_READY.json` 摘要，预备配置中的占位值不能放行训练。
 - `pilot_sft.py`：沿用 step-dataloop `submit.sh` 和 `sab_sft` 分片入口；每次成功训练 microbatch 后记录实例 ID 与真实监督 token 数，严格检查有限 loss、重复实例、提前耗尽和最终步数。
 - `verify_pilot_consumption.py`：结训后在 CPU worker 核对各 rank 消费实例的并集与冻结 PLAN 完全相等；仅核计数不算通过。
 - checkpoint 单独核验配置、权重分片和最终保存记录；所有大数据和 checkpoint 写 JFS。

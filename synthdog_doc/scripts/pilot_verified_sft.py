@@ -1,0 +1,155 @@
+"""Recheck pinned training inputs on all ranks, then enter unchanged pilot SFT.
+
+The CPU verifier proves selection/label integrity. This entry checks the same
+bytes again after GPU queueing, before any optimizer can run. Ranks split the
+hashing work; torchrun terminates the run if any rank fails a check.
+"""
+import fcntl
+import hashlib
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+_PRODUCER_LOCK = None
+
+
+def file_sha(path):
+    digest = hashlib.sha256()
+    with Path(path).open('rb') as stream:
+        for block in iter(lambda: stream.read(4 * 1024 * 1024), b''):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def pinned_json(path, expected):
+    if file_sha(path) != expected:
+        raise ValueError(f'input evidence hash changed: {path}')
+    return json.loads(Path(path).read_text())
+
+
+def flag(argv, name):
+    if argv.count(name) != 1:
+        raise ValueError(f'exactly one {name} is required')
+    index = argv.index(name)
+    if index + 1 == len(argv):
+        raise ValueError(f'missing value for {name}')
+    return argv[index + 1]
+
+
+def verify_rank_files(root, files, rank, world):
+    if not 0 <= rank < world or len(files) % world:
+        raise ValueError('invalid rank/file partition')
+    checked = []
+    for item in files[rank::world]:
+        path = Path(root) / item['path']
+        before = path.stat()
+        if before.st_size != item['bytes'] or file_sha(path) != item['sha256']:
+            raise ValueError(f'training input bytes changed after CPU verification: {path}')
+        after = path.stat()
+        if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+            raise ValueError(f'input changed while hashing: {path}')
+        checked.append({'path': item['path'], 'sha256': item['sha256'], 'bytes': item['bytes']})
+        print('SDD_INPUT_FILE_VERIFIED', rank, item['path'], flush=True)
+    return checked
+
+
+def enter_trainer(argv):
+    # Spawned DataLoader workers must import pilot_sft as the real main module.
+    # Executing it with runpy would leave this guard in sys.modules['__main__'].
+    os.execv(sys.executable, [sys.executable, '-m', 'pilot_sft', *argv])
+
+
+def acquire_producer_lock(path):
+    stream = Path(path).open('a')
+    try:
+        fcntl.flock(stream, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        os.set_inheritable(stream.fileno(), True)
+    except BaseException:
+        stream.close()
+        raise
+    return stream
+
+
+def preflight(argv):
+    global _PRODUCER_LOCK
+    if not os.path.ismount('/mnt/wangbin02-jfs'):
+        raise ValueError('JFS is not mounted')
+    ready_path = Path(os.environ['SDD_TRAINING_READY'])
+    ready_sha = os.environ['SDD_TRAINING_READY_SHA256']
+    ready = pinned_json(ready_path, ready_sha)
+    rank, world = int(os.environ['RANK']), int(os.environ['WORLD_SIZE'])
+    if ready['status'] != 'training_ready' or world != ready['world_size']:
+        raise ValueError('verified training topology is not ready')
+    # Both recorded recipe worker launchers take this same lock exclusively.
+    # Keep the shared descriptor across exec until each trainer rank exits.
+    _PRODUCER_LOCK = acquire_producer_lock(ready['producer_writer_lock'])
+    runtime = Path(__file__).resolve().parent
+    if set(ready['runtime_files']) != {'pilot_verified_sft.py', 'pilot_sft.py', 'sab_sft.py'}:
+        raise ValueError('all three training entry files must be pinned')
+    for name, expected in ready['runtime_files'].items():
+        if file_sha(runtime / name) != expected:
+            raise ValueError(f'frozen training runtime changed: {name}')
+    manifest_path = Path(os.environ['SDD_RECIPE_MANIFEST'])
+    if str(manifest_path) != ready['recipe_manifest']:
+        raise ValueError('unexpected recipe manifest path')
+    manifest = pinned_json(manifest_path, ready['recipe_manifest_sha256'])
+    verified = pinned_json(ready['recipe_verification'], ready['recipe_verification_sha256'])
+    if (manifest['status'] != 'frozen' or verified['status'] != 'recipe_files_verified' or
+            verified['recipe_manifest_sha256'] != ready['recipe_manifest_sha256'] or
+            verified['plan_sha256'] != manifest['database_sha256']):
+        raise ValueError('CPU verification does not bind this frozen dataset')
+    canary = pinned_json(ready['long_canary_acceptance'], ready['long_canary_acceptance_sha256'])
+    if canary['status'] != 'long_canary_accepted' or canary['world_size'] != world:
+        raise ValueError('long-sequence training acceptance is missing')
+    arm = os.environ['SDD_RECIPE_ARM']
+    recipe = manifest['arms'][arm]
+    if any(value.startswith('--resume') for value in argv):
+        raise ValueError('this experiment starts from the original model; resume is not reconciled')
+    if world not in (8, 16, 32, 64) or recipe['training_rows'] % 256:
+        raise ValueError('unsupported pilot training budget')
+    required = dict(ready['training_flags'], **{
+        '--model': ready['model']['model'], '--max_steps': str(recipe['optimizer_steps']),
+        '--per_device_train_batch_size': '1', '--gradient_accumulation_steps': str(256 // world),
+        '--dataset': str(manifest_path.parent / arm / 'part-0000.parquet')})
+    for name, expected in required.items():
+        if flag(argv, name) != str(expected):
+            raise ValueError(f'training argument differs from verified contract: {name}')
+    folder = manifest_path.parent / arm
+    if (os.environ['SAB_SHARD_DIR'] != str(folder) or
+            os.environ['SAB_TRAIN_BASENAME'] != 'part-0000.parquet' or
+            list(folder.glob('*.jsonl'))):
+        raise ValueError('streaming source differs from frozen Parquet recipe')
+    files = sorted(recipe['files'], key=lambda item: item['path'])
+    expected_paths = [f'{arm}/part-{index:04d}.parquet' for index in range(128)]
+    observed_paths = sorted(str(path.relative_to(manifest_path.parent)) for path in folder.glob('*.parquet'))
+    if [item['path'] for item in files] != expected_paths or observed_paths != expected_paths:
+        raise ValueError('training file population changed after verification')
+    checked = verify_rank_files(manifest_path.parent, files, rank, world)
+    model_files = sorted(ready['model']['files'].items())
+    model_checked = {}
+    for name, expected in model_files[rank::world]:
+        if file_sha(Path(ready['model']['model']) / name) != expected:
+            raise ValueError(f'original model bytes changed: {name}')
+        model_checked[name] = expected
+    output = Path(flag(argv, '--output_dir'))
+    if not output.is_relative_to(ready['checkpoint_root']):
+        raise ValueError('checkpoint output must remain under the pinned JFS root')
+    output.mkdir(parents=True, exist_ok=True)
+    report = {'status': 'rank_inputs_verified', 'rank': rank, 'world_size': world,
+              'training_ready_sha256': ready_sha, 'recipe_manifest_sha256': ready['recipe_manifest_sha256'],
+              'recipe_verification_sha256': ready['recipe_verification_sha256'], 'arm': arm,
+              'files': checked, 'model_files': model_checked, 'time': time.time()}
+    path = output / f'input_guard.rank{rank}.json'
+    if path.exists():
+        raise ValueError('preflight evidence already exists; do not resume this run implicitly')
+    temporary = path.with_suffix('.tmp')
+    temporary.write_text(json.dumps(report, indent=2))
+    temporary.replace(path)
+    print('SDD_INPUT_GUARD_COMPLETE', rank, len(checked), flush=True)
+
+
+if __name__ == '__main__':
+    preflight(sys.argv[1:])
+    enter_trainer(sys.argv[1:])

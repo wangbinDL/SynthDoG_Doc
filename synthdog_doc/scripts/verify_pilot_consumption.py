@@ -141,7 +141,9 @@ def main():
     with tempfile.TemporaryDirectory(prefix="sdd-consumption-", dir="/dev/shm") as tmp:
         root = Path(tmp)
         if args.fixture:
-            if manifest.get("purpose") != "diagnostic_smoke_only":
+            if manifest.get("purpose") not in {
+                "diagnostic_smoke_only", "long_sequence_and_task_diagnostic_only"
+            }:
                 raise ValueError("fixture mode requires a diagnostic recipe")
             expected = expected_from_fixture(args.recipe)
             plan_sha = None
