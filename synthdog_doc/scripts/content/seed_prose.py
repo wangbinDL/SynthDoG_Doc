@@ -14,6 +14,7 @@ Excluded: URLs / doc ids of the legacy seed corpus (corpus/<lang>/{web,wiki}.jso
 Writes <out>/<lang>/prose.jsonl ({_idx, doc_id, url, title, sections}) and <out>/seeds/<lang>.jsonl ({id, src, url, text}).
 """
 import argparse
+import collections
 import json
 import random
 import re
@@ -29,6 +30,30 @@ from synthdog_doc.corpus import good_para, is_english  # noqa: E402
 from raw_news import is_news  # noqa: E402
 
 LEGACY_PROSE_ROWS = 600
+# Book-document spam, high precision only: real documents (policy papers, medical journals, ordinances, minutes) name
+# escorts, pornography, payday loans or Viagra too, so the seed spam list is not used here. Counterfeit-goods SEO pages
+# (17 of 600 Japanese book documents of the pilot library, "スーパーコピー" on hacked foreign sites; one was printed in
+# the 2M rehearsal), casino / adult site names, and keyword stuffing.
+PROSE_SPAM = re.compile(r"スーパーコピー|コピー品|激安通販|super ?copy|replica (?:watch|watches|rolex|handbags?|bags?)|"
+                        r"fake rolex|高仿|精仿|复刻表|a货|online[- ]?casinos?|casinos? online|slots? online|xvideos|"
+                        r"camgirls?|judi (?:online|slot|bola)|togel|deneme bonusu|bahis siteleri|オンラインカジノ|"
+                        r"카지노사이트|토토사이트|바카라사이트|博彩网|赌场网", re.I)
+
+
+def spam_doc(text):
+    """True for counterfeit / casino / adult SEO pages and for keyword stuffing: one word pair (one 4-character run for
+    space-less scripts) with letters in it making up >= 10 % of the document, at least 30 times. Runs of dots or
+    underscores (form blanks, tables of contents) are not counted: real documents look like that."""
+    if PROSE_SPAM.search(text):
+        return True
+    toks = text.split()
+    grams = [" ".join(toks[i:i + 2]) for i in range(len(toks) - 1)] if len(toks) > 200 else \
+        [text[i:i + 4] for i in range(0, max(0, len(text) - 3), 2)]
+    if len(grams) < 100:
+        return False
+    wordy = [g for g in grams if sum(ch.isalpha() for ch in g) >= 2]
+    top = max(collections.Counter(wordy).values()) if wordy else 0
+    return top >= 30 and top / len(grams) >= 0.10
 
 
 def urls_of(path):
@@ -86,6 +111,9 @@ def one_lang(args):
                     continue
                 n_seen += 1
                 if d.get("doc_id") in bad or d.get("url") in bad:
+                    continue
+                if spam_doc(" ".join(p for sct in d.get("sections") or [] for p in sct.get("paras") or [])):
+                    st["spam_dropped"] = st.get("spam_dropped", 0) + 1
                     continue
                 prose_rows.append(d)
     rng.shuffle(prose_rows)
