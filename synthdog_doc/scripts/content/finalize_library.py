@@ -192,7 +192,8 @@ def lang_job(args):
                 r, qstat = _exam_by_question(r, lambda t: near(lsh, sigs, mh.signature(t)) or near(dlsh, dsigs,
                                                                                             mh.signature(t)))
                 for k, v in qstat.items():
-                    qtot[k] = qtot.get(k, 0) + v
+                    if not k.startswith("_"):
+                        qtot[k] = qtot.get(k, 0) + v
                 if r is None:
                     excl.setdefault(kind, []).append(qstat["_pid"])
                     reason["exam_questions"] = reason.get("exam_questions", 0) + 1

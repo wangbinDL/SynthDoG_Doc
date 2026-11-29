@@ -7,6 +7,7 @@ import json
 import mimetypes
 import os
 import random
+import re
 import threading
 import time
 import urllib.error
@@ -154,6 +155,8 @@ POOLS = {"sol": ["Midtrain-gpt-6.1-sol", "gpt-6.1-sol-midstemuyufan", "gpt-6.1-s
          "deepseek": ["deepseek-v4.1-flash-zaoti"]}
 POOL_MAX_SECS = {"sol": 300, "deepseek": 600}   # whole-request limit (timeout= only bounds the gap between bytes)
 _POOL = {}   # pool -> [Condition, {route: [in flight, cap, cooldown until]}]
+# Azure content-filter refusals (prompt or image): another route of the pool may not filter, so they are retried there
+_FILTERED = re.compile(r"content manag|content.{0,40}not allowed|content filter|responsibleai", re.I | re.S)
 
 
 def set_pool_cap(pool, cap):
@@ -209,7 +212,7 @@ def _call_pool(pool, prompt, images, system, max_tokens, effort, key, timeout, r
             last = f"HTTP {e.code} on {route}: {body}"
             if e.code == 429:
                 cooldown = 20.0
-            elif e.code in (401, 403, 404) or (e.code == 400 and "content manag" not in body):
+            elif e.code in (401, 403, 404) or (e.code == 400 and not _FILTERED.search(body)):
                 raise RuntimeError(f"pool:{pool} failed: {last}") from None
         except Exception as e:  # noqa: BLE001
             last = f"{route}: {e!r}"
