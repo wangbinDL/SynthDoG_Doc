@@ -10,6 +10,8 @@ import json
 import math
 from pathlib import Path
 
+from pilot_live_progress import display_time
+
 D = Path("/data/synthdog-doc")
 PAGES = [("p2.html", "第二阶段总览"), ("languages.html", "语言扩展"), ("datapool.html", "数据池"),
          ("train.html", "训练数据"), ("benchmark.html", "模型评测"), ("evalset.html", "真实评测集"),
@@ -44,6 +46,7 @@ table.t th,table.t td{{border:1px solid var(--line);padding:5px 8px;text-align:l
 table.t th{{background:var(--soft);font-weight:600}}
 table.t td.n{{text-align:right;font-variant-numeric:tabular-nums}}
 .scroll{{overflow-x:auto}}
+[id]{{scroll-margin-top:90px}}
 .best{{font-weight:700;color:var(--green)}}
 .weak{{color:var(--red)}}
 .pill{{display:inline-block;padding:1px 8px;border-radius:10px;font-size:12px;background:var(--pri-soft);color:var(--pri);margin-right:4px}}
@@ -586,7 +589,7 @@ def three_dataset_table(synth, real):
     if pilot.get('progress_snapshot'):
         progress = pilot['progress_snapshot']
         freshness = '状态观测已过期，等待刷新' if progress.get('stale') else '运行状态核验时间'
-        out += f'<p class="note">{e(freshness)}：{e(progress["observed_at"])}。步数到顶后仍须通过存点与数据消费验收。</p>'
+        out += f'<p class="note">{e(freshness)}：{e(display_time(progress["observed_at"]))}。步数到顶后仍须通过存点与数据消费验收。</p>'
     if (D / 'portal/pilot-progress/latest.html').is_file():
         out += ('<p><a href="pilot-progress/latest.html">查看小时进度快照：已完成 / 进行中 / 剩余</a>'
                 ' · <a href="pilot-progress/latest.md">下载文字版</a></p>')

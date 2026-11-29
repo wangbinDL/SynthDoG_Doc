@@ -11,10 +11,10 @@ import os
 import re
 from pathlib import Path
 
-from pilot_live_progress import ARMS, accepted, failed, latest_attempt, project_progress
+from pilot_live_progress import ARMS, accepted, display_time, failed, latest_attempt, project_progress
 
 LOCAL = dt.timezone(dt.timedelta(hours=8))
-REPORT_VERSION = 2
+REPORT_VERSION = 3
 RECIPES = {
     'A_real_synth': ('A：真实五任务 + 合成整页', 5197824, 20304),
     'B_synth': ('B：仅合成整页', 204288, 798),
@@ -237,7 +237,7 @@ def render(report, previous=None):
                 ('进行中', ['任务', '当前进度', '预计完成时间'], report['running']),
                 ('剩余', ['任务', '前置条件', '预计耗时'], report['remaining'])]
     title = 'Qwen3.5-4B 试点小时进度'
-    intro = (f"观测时间：{report['observed_at']}；生成时间：{report['generated_at']}。"
+    intro = (f"观测时间：{display_time(report['observed_at'])}；生成时间：{display_time(report['generated_at'])}。"
              f"微调评分已核验 {report['verified_finetuned_scores']} / 18 项。")
     if report['stale']:
         intro += ' 状态观测已过期，以下保留上次观测，不作当前运行判断。'

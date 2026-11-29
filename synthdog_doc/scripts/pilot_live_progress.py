@@ -5,6 +5,18 @@ import re
 ARMS = {'A_real_synth': 'a', 'B_synth': 'b', 'C_synth_elements': 'c'}
 
 
+def display_time(value):
+    """Keep machine timestamps precise while showing seconds in local reports."""
+    try:
+        stamp = datetime.datetime.fromisoformat(value.replace('Z', '+00:00'))
+        if stamp.tzinfo is None:
+            return value
+        local = datetime.timezone(datetime.timedelta(hours=8))
+        return stamp.astimezone(local).strftime('%Y-%m-%d %H:%M:%S') + '（UTC+8）'
+    except (AttributeError, TypeError, ValueError):
+        return value
+
+
 def failed(task):
     return ((task.get('platform') or {}).get('phase') in ('Failed', 'Stopped') or
             any(task.get(key) is not None and str(task[key]) != '0'
