@@ -40,7 +40,7 @@ def fp(t):
 
 
 def scan(args):
-    wave, path = args
+    wave, path, root_name = args
     out = []
     for r in pq.read_table(path, columns=["name", "doc_type", "lang", "odb", "meta"]).to_pylist():
         odb, meta = json.loads(r["odb"]), json.loads(r["meta"])
@@ -53,7 +53,7 @@ def scan(args):
                 longs.append(fp(t))
             elif len(t) >= 12:
                 shorts.append(fp(t))
-        out.append({"name": r["name"], "type": r["doc_type"], "lang": r["lang"], "shard": wave + Path(path).stem,
+        out.append({"name": r["name"], "type": r["doc_type"], "lang": r["lang"], "shard": wave + Path(path).stem, "root": root_name,
                     "long": longs, "short": shorts, "stream": meta.get("stream") or {}})
     return out
 
@@ -65,6 +65,8 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--procs", type=int, default=32)
     ap.add_argument("--content", default="", help="content roots of the waves (story ids -> news-pool ids)")
+    ap.add_argument("--printed-out", default=None, help="write {wave: {packs: {lang: [pid]}, stories: {lang: [idx]}}} "
+                                                        "of what each wave printed (finalize_library.py --prior-printed)")
     a = ap.parse_args()
     roots, plans = a.root.split(","), a.plan.split(",")
     tag = (lambda i: f"{i}:") if len(roots) > 1 else (lambda i: "")
@@ -72,7 +74,7 @@ def main():
     for i, (root, pf) in enumerate(zip(roots, plans)):
         for c in (json.loads(x) for x in open(pf, encoding="utf-8") if x.strip()):
             plan[tag(i) + c["tag"]] = c
-        files += [(tag(i), f) for f in sorted(glob.glob(f"{root}/shards/*.parquet"))]
+        files += [(tag(i), f, Path(root).name) for f in sorted(glob.glob(f"{root}/shards/*.parquet"))]
     for i, croot in enumerate(x for x in a.content.split(",") if x):
         for f in glob.glob(f"{croot}/*/news.jsonl"):
             for x in open(f, encoding="utf-8"):
@@ -124,6 +126,16 @@ def main():
             story_pages[(p["lang"], story_key.get((w, p["lang"], s), (w, s)))].add(w + p["name"])
             if s not in allowed:
                 foreign_story += 1
+    if a.printed_out:
+        shown = {}
+        for p in pages:
+            w = shown.setdefault(p["root"], {"packs": {}, "stories": {}})
+            if p["stream"].get("pack"):
+                w["packs"].setdefault(p["lang"], set()).add(p["stream"]["pack"])
+            for s_ in p["stream"].get("stories") or []:
+                w["stories"].setdefault(p["lang"], set()).add(s_)
+        Path(a.printed_out).write_text(json.dumps({w: {k: {lg: sorted(v) for lg, v in d.items()} for k, d in x.items()}
+                                                   for w, x in shown.items()}))
     rep["ledger"] = {"packs_printed": len(pack_units),
                      "packs_in_two_documents": sum(1 for v in pack_units.values() if len(v) > 1),
                      "stories_printed": len(story_pages),

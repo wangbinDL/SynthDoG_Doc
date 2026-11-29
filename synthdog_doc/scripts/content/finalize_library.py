@@ -29,6 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import audit_neardup as A  # noqa: E402
 from plan_stream import pid  # noqa: E402
+from synthdog_doc.langs import LANGS  # noqa: E402
 from synthdog_doc.neardup import LSH, MinHasher, jaccard_est  # noqa: E402
 
 KINDS = ["paper", "exam", "ppt", "report", "lesson", "feature", "news", "prose"]
@@ -38,7 +39,11 @@ LONG = 80
 # characters; a shared rubric line ("Read the passage and answer the questions that follow"), a stock table caption or
 # a textbook formula is genre boilerplate, as in real documents (wave w01 with the eval rule dropped ~40 % of the exams
 # for such lines)
-DUP_CHARS = 200
+DUP_CHARS = 200          # space-less scripts (CJK, Thai); text with word spaces uses DUP_CHARS_SPACED: 200 Latin
+DUP_CHARS_SPACED = 500   # letters are ~35 words, 200 Chinese characters a paragraph (wave w02 excluded 30-43 exams per
+                         # language in Latin / Cyrillic scripts, 1-16 in Chinese / Japanese / Korean)
+Q_KEEP = 0.6             # exams lose only their repeated questions; one that keeps < 60 % (or < 6) of them is dropped
+Q_MIN = 6
 
 
 def near(lsh, sigs, s, skip=None):
@@ -58,8 +63,57 @@ def _units(r):
                 yield key, t
 
 
+def _was_printed(shown, lang, kind, r):
+    if kind == "news":
+        return r.get("_idx") in set((shown.get("stories") or {}).get(lang) or [])
+    return (r.get("_pid") or pid(lang, kind, r)) in set((shown.get("packs") or {}).get(lang) or [])
+
+
+def _exam_by_question(r, match):
+    """Drop the questions of an exam pack that repeat an eval page or an earlier pack (stem, options, sub-questions,
+    passage, pairs). Returns (pack or None when too few questions are left, stats). The renderer numbers questions
+    itself, so removing some keeps the numbering; marks and the question count in the instructions follow."""
+    n0 = sum(len(sec.get("questions") or []) for sec in r.get("sections") or [])
+    st = {"questions": n0, "removed": 0, "_pid": r.get("_pid")}
+    secs = []
+    for sec in r.get("sections") or []:
+        keep = []
+        for q in sec.get("questions") or []:
+            hit = False
+            for key, text in A.strings(q):
+                if key in A.FURNITURE:
+                    continue
+                for part in re.split(r"\n+", text):
+                    t = A.norm(part)
+                    if len(t) >= A.PARA_MIN and match(t):
+                        hit = True
+                        break
+                if hit:
+                    break
+            if hit:
+                st["removed"] += 1
+            else:
+                keep.append(q)
+        if keep:
+            secs.append(dict(sec, questions=keep))
+    n1 = n0 - st["removed"]
+    if n1 < max(Q_MIN, Q_KEEP * n0):
+        st["dropped_packs"] = 1
+        return None, st
+    if not st["removed"]:
+        return r, st
+    out = dict(r, sections=secs, _qdedup={"removed": st["removed"], "kept": n1})
+    marks = [q.get("marks") for sec in secs for q in sec["questions"]]
+    if marks and all(isinstance(m, (int, float)) for m in marks):
+        out["max_marks"] = int(sum(marks))
+    if isinstance(r.get("instructions"), list):
+        out["instructions"] = [re.sub(rf"\b{n0}\b", str(n1), x) if isinstance(x, str) else x for x in r["instructions"]]
+    st["cleaned_packs"] = 1
+    return out, st
+
+
 def lang_job(args):
-    lang, content, eval_dirs, prior, skip_prose, waves = args
+    lang, content, eval_dirs, prior, skip_prose, waves, printed = args
     mh = MinHasher(64)
     st = {}
     # 1. prose paragraphs: keep the first occurrence in the language
@@ -112,9 +166,12 @@ def lang_job(args):
     # eval page is always reported as an eval match (the stricter rule), never as wave boilerplate
     dlsh, dsigs, n_prior = LSH(16), {}, 0
     for pdir in prior:
+        shown = (printed or {}).get(Path(pdir).name)   # only what that wave printed (its unprinted packs roll over)
         for kind in KINDS:
             for r in A.read_rows(Path(pdir) / lang / f"{kind}.jsonl"):
                 if kind == "news" and r.get("is_news") is False:
+                    continue
+                if shown is not None and not _was_printed(shown, lang, kind, r):
                     continue
                 for _, t in _units(r):
                     key = f"prior|{Path(pdir).name}|{kind}|{r.get('_idx')}|{n_prior}"
@@ -122,12 +179,26 @@ def lang_job(args):
                     dlsh.add(key, dsigs[key])
                     n_prior += 1
     st["prior_units"] = n_prior
-    excl, released, examples, reason, tolerated = {}, {}, [], {}, {}
+    excl, released, examples, reason, tolerated, qtot, cleaned = {}, {}, [], {}, {}, {}, {}
+    dup_chars = DUP_CHARS if LANGS[lang].segment in ("cjk", "thai") else DUP_CHARS_SPACED
     for kind in KINDS:
+        if kind == "exam":
+            cleaned = {}
         rows = A.read_rows(Path(content) / lang / f"{kind}.jsonl")
         for r in sorted(rows, key=lambda r: r.get("_idx", 0)) if waves else rows:
             if kind == "news" and r.get("is_news") is False:
                 continue
+            if kind == "exam" and waves:
+                r, qstat = _exam_by_question(r, lambda t: near(lsh, sigs, mh.signature(t)) or near(dlsh, dsigs,
+                                                                                            mh.signature(t)))
+                for k, v in qstat.items():
+                    qtot[k] = qtot.get(k, 0) + v
+                if r is None:
+                    excl.setdefault(kind, []).append(qstat["_pid"])
+                    reason["exam_questions"] = reason.get("exam_questions", 0) + 1
+                    continue
+                if qstat.get("removed"):
+                    cleaned[r["_idx"]] = r
             hits, units = [], list(_units(r))
             for key, t in units:
                 s = mh.signature(t)
@@ -137,7 +208,7 @@ def lang_job(args):
             dup = [h for h in hits if h["eval_block"].startswith(("self|", "prior|"))]
             ev = [h for h in hits if not h["eval_block"].startswith(("self|", "prior|"))]
             bad = [h for h in ev if h["field"] not in HEADINGS or h["chars"] >= LONG or h["eval_block"].startswith("v1|")]
-            if not bad and sum(h["chars"] for h in dup) >= DUP_CHARS:
+            if not bad and kind != "exam" and sum(h["chars"] for h in dup) >= dup_chars:
                 bad = dup
             if bad:
                 excl.setdefault(kind, []).append(r.get("_pid") or pid(lang, kind, r))
@@ -155,6 +226,15 @@ def lang_job(args):
                     key = f"self|{kind}|{r.get('_idx')}|{j}"
                     dsigs[key] = mh.signature(t)
                     dlsh.add(key, dsigs[key])
+        if kind == "exam" and cleaned:                 # exams that lost repeated questions: rewrite the wave's file
+            f = Path(content) / lang / "exam.jsonl"
+            if not f.with_suffix(".jsonl.orig").exists():
+                shutil.copy2(f, f.with_suffix(".jsonl.orig"))
+            rows = [cleaned.get(x.get("_idx"), x) for x in A.read_rows(f)]
+            tmp = f.with_suffix(".jsonl.tmp")
+            tmp.write_text("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in rows), encoding="utf-8")
+            tmp.replace(f)
+    st["exam_questions"] = qtot
     st["eval_excluded"] = {k: len(v) for k, v in excl.items()}
     st["excluded_by"] = reason
     st["eval_released_heading_only"] = released
@@ -173,12 +253,16 @@ def main():
     ap.add_argument("--prior", default="", help="content directories of the earlier waves (comma separated)")
     ap.add_argument("--skip-prose", action="store_true", help="the prose pool was deduplicated before the waves were cut")
     ap.add_argument("--waves", action="store_true", help="wave mode: units of this wave are checked against each other")
+    ap.add_argument("--prior-printed", default=None, help="JSON {wave: {packs: {lang: [pid]}, stories: {lang: [idx]}}} "
+                                                          "(verify_noreuse.py --printed-out): only printed prior items")
     a = ap.parse_args()
     evals = [e for e in a.eval.split(",") if e]
     prior = [p for p in a.prior.split(",") if p]
+    printed = json.loads(Path(a.prior_printed).read_text()) if a.prior_printed else None
     ledger, stats = {"news": {}}, {}
     with ProcessPoolExecutor(a.procs) as ex:
-        for lang, st, excl, exs in ex.map(lang_job, [(lg, a.content, evals, prior, a.skip_prose, a.waves or bool(prior))
+        for lang, st, excl, exs in ex.map(lang_job, [(lg, a.content, evals, prior, a.skip_prose, a.waves or bool(prior),
+                                                      printed)
                                                      for lg in a.langs.split(",")]):
             stats[lang] = dict(st, examples=exs)
             for kind, pids in excl.items():
