@@ -26,9 +26,9 @@ def latest_attempt(tasks, name):
 
 
 def arm_status(tasks, letter):
-    train = tasks.get('train_arm_' + letter, {})
-    acceptance = tasks.get('accept_arm_' + letter, {})
-    evaluation = tasks.get('eval_arm_' + letter, {})
+    train = latest_attempt(tasks, 'train_arm_' + letter)
+    acceptance = latest_attempt(tasks, 'accept_arm_' + letter)
+    evaluation = latest_attempt(tasks, 'eval_arm_' + letter)
     for label, task in [('训练', train), ('训练验收', acceptance), ('评测推理', evaluation)]:
         if failed(task):
             return label + '任务未成功，正在核查'

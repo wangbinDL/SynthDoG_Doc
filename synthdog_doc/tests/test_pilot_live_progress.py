@@ -100,6 +100,22 @@ def test_latest_failed_recovery_wins_over_older_success():
     assert '验收任务未成功' in project_progress(state(tasks), NOW)['arms']['A_real_synth']
 
 
+def test_training_queue_retry_is_not_masked_by_original_client_timeout():
+    tasks = {'train_arm_c': {'platform': {'phase': 'Pending'}, 'client_exit': '1'},
+             'train_arm_c_retry1': {'platform': {'phase': 'Pending'}}}
+    result = project_progress(state(tasks), NOW)['arms']['C_synth_elements']
+    assert result == '训练已提交，等待整机卡位'
+
+
+def test_latest_failed_training_retry_wins_over_old_completed_steps():
+    tasks = {'train_arm_c': {'platform': {'phase': 'Succeeded'}, 'client_exit': '0',
+                             'training_steps': [7817, 7817]},
+             'train_arm_c_retry2': {'platform': {'phase': 'Running'},
+                                   'training_steps': [100, 7817]},
+             'train_arm_c_retry10': {'platform': {'phase': 'Pending'}, 'client_exit': '1'}}
+    assert '训练任务未成功' in project_progress(state(tasks), NOW)['arms']['C_synth_elements']
+
+
 def test_recovery_requires_platform_success_before_claiming_acceptance():
     task = {'artifact_status': 'training_ready', 'business_exit': '0', 'client_exit': '0',
             'platform': {'phase': 'Running'}}
