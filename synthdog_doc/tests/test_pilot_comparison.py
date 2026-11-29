@@ -7,6 +7,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 from build_portal_p2 import (  # noqa: E402
     pilot_comparison_table,
+    pilot_cross_arm_table,
     pilot_delta,
     pilot_stage_comparison_table,
 )
@@ -90,3 +91,49 @@ def test_stage_interval_is_bound_to_current_score_receipts():
     data['stage_comparisons'][0]['results']['official1651']['receipt_sha256'] = 'stale-receipt'
     with pytest.raises(ValueError, match='published scores'):
         pilot_stage_comparison_table(data)
+
+
+def cross_fixture():
+    return {'runs': [
+        {'arm': arm, 'stages': {'one_stage': {'results': {
+            'official1651': score(value, receipt_sha256=arm)}}}}
+        for arm, value in [('B_synth', 84), ('C_synth_elements', 82)]],
+        'cross_arm_comparisons': [{'reference': 'B_synth', 'candidate': 'C_synth_elements',
+                                  'stage': 'one_stage', 'results': {'official1651': {
+                                      'status': 'comparison_verified', 'reference_receipt_sha256': 'B_synth',
+                                      'candidate_receipt_sha256': 'C_synth_elements', 'overall_delta': -2,
+                                      'ci95': [-3, -1], 'normal_pages': 1600, 'normal_delta': -1.5}}}]}
+
+
+def test_all_cross_arm_pairs_remain_visible_without_results():
+    result = pilot_cross_arm_table({})
+    assert result.count('待比较</span>') == 18
+    assert '0.00' not in result
+    assert '训练数据量、步数与计算量不同' in result
+    assert '未做多重比较校正' in result
+
+
+def test_cross_arm_comparison_keeps_negative_delta_and_missing_interval():
+    data = cross_fixture()
+    result = pilot_cross_arm_table(data)
+    assert '-2.00' in result and '[-3.00, -1.00]' in result
+    assert result.count('待比较</span>') == 17
+    assert '共同正常非空 1,600 页：-1.50' in result
+    data['cross_arm_comparisons'][0]['results']['official1651']['ci95'] = None
+    result = pilot_cross_arm_table(data)
+    assert '-2.00' in result and '配对区间不可用' in result
+
+
+@pytest.mark.parametrize('change', ['wrong_receipt', 'wrong_direction', 'different_setting', 'duplicate'])
+def test_stale_or_misassigned_cross_arm_results_cannot_be_published(change):
+    data = cross_fixture()
+    if change == 'wrong_receipt':
+        data['cross_arm_comparisons'][0]['results']['official1651']['candidate_receipt_sha256'] = 'old-score'
+    elif change == 'wrong_direction':
+        data['cross_arm_comparisons'][0]['results']['official1651']['overall_delta'] = 2
+    elif change == 'different_setting':
+        data['runs'][1]['stages']['one_stage']['results']['official1651']['setting_id'] = '8k'
+    else:
+        data['cross_arm_comparisons'].append(data['cross_arm_comparisons'][0])
+    with pytest.raises(ValueError):
+        pilot_cross_arm_table(data)

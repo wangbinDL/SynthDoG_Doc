@@ -358,6 +358,8 @@ def score_cell(model):
 PILOT_DATASETS = ('official1651', 'synthetic1980', 'real1883')
 PILOT_STAGES = {'one_stage': '一阶段 · 整页直出', 'two_stage': '两阶段 · 预测布局后识别'}
 COMPARISON_FIELDS = ('dataset_sha256', 'gt_sha256', 'ruler_id', 'setting_id', 'stage')
+PILOT_ARM_PAIRS = (('B_synth', 'C_synth_elements'), ('B_synth', 'A_real_synth'),
+                   ('C_synth_elements', 'A_real_synth'))
 
 
 def pilot_delta(result, reference):
@@ -476,6 +478,67 @@ def pilot_stage_comparison_table(pilot):
             '† 表示参与比较的评分有匹配回退或降级，完整页数仍保留；通过数值核验不等于没有评分回退。</p>')
 
 
+def pilot_cross_arm_table(pilot):
+    """Keep all eighteen recipe comparisons visible, including missing results."""
+    runs = {run['arm']: run for run in pilot.get('runs', []) if 'arm' in run}
+    labels = {'A_real_synth': 'A 真实五任务 + 合成整页', 'B_synth': 'B 仅合成整页',
+              'C_synth_elements': 'C 合成整页 + 元素 + 布局'}
+    comparisons = {}
+    for row in pilot.get('cross_arm_comparisons', []):
+        key = (row['reference'], row['candidate'], row['stage'])
+        if key[:2] not in PILOT_ARM_PAIRS or key[2] not in PILOT_STAGES or key in comparisons:
+            raise ValueError('unknown or duplicate cross-arm comparison')
+        comparisons[key] = row.get('results', {})
+    rows = []
+    for reference, candidate in PILOT_ARM_PAIRS:
+        for stage, stage_label in PILOT_STAGES.items():
+            cells = []
+            for dataset in PILOT_DATASETS:
+                paired = comparisons.get((reference, candidate, stage), {}).get(dataset)
+                if not paired or paired.get('status') != 'comparison_verified':
+                    cells.append('<span class="note">待比较</span>')
+                    continue
+                scores = [runs.get(arm, {}).get('stages', {}).get(stage, {}).get('results', {}).get(dataset, {})
+                          for arm in (reference, candidate)]
+                delta = pilot_delta(scores[1], scores[0])
+                if (delta is None or any(not paired.get(role + '_receipt_sha256') or
+                                        paired[role + '_receipt_sha256'] != score.get('receipt_sha256')
+                                        for role, score in zip(('reference', 'candidate'), scores, strict=True)) or
+                        type(paired.get('overall_delta')) not in (int, float) or
+                        not math.isfinite(paired['overall_delta']) or
+                        not math.isclose(delta, paired['overall_delta'], rel_tol=0, abs_tol=1e-9)):
+                    raise ValueError('cross-arm comparison does not match published scores')
+                cell = f'{delta:+.2f}' + (' †' if any(s.get('healthy') is False for s in scores) else '')
+                interval = paired.get('ci95')
+                if interval is None:
+                    cell += '<br><span class="note">配对区间不可用</span>'
+                else:
+                    if (len(interval) != 2 or any(type(v) not in (int, float) or not math.isfinite(v)
+                                                  for v in interval) or interval[0] > interval[1]):
+                        raise ValueError('invalid cross-arm interval')
+                    cell += f'<br><span class="note">[{interval[0]:+.2f}, {interval[1]:+.2f}]</span>'
+                pages, normal_delta = paired.get('normal_pages'), paired.get('normal_delta')
+                if type(pages) is not int or not 0 <= pages <= scores[0]['pages']:
+                    raise ValueError('invalid cross-arm normal population')
+                if normal_delta is not None and (type(normal_delta) not in (int, float) or
+                                                 not math.isfinite(normal_delta) or
+                                                 not -100 <= normal_delta <= 100 or pages == 0):
+                    raise ValueError('invalid cross-arm normal delta')
+                normal_text = f'{normal_delta:+.2f}' if normal_delta is not None else '分项不足，未计算'
+                cell += f'<br><span class="note">共同正常非空 {pages:,} 页：{normal_text}</span>'
+                cells.append(cell)
+            rows.append([e(labels[candidate] + ' − ' + labels[reference]), stage_label, *cells])
+    return ('<h3 id="pilot-cross-arm">三组训练配方：直接对照</h3>' +
+            table(['配方分差（前者 − 后者）', '预测方式', '官方 OmniDocBench', '多语言合成', '多语言真实'],
+                  rows, num_cols=(2, 3, 4)) +
+            '<p class="note">固定展示全部 18 项比较；两组最终存点、完整评分和比较任务均核验完成后才填值。'
+            '正值表示前者更高。各配方训练数据量、步数与计算量不同，不能把差异解释为等算力下某类数据的单独作用。'
+            '方括号为每项比较各自的 95% 配对区间，仅含评测抽样波动；未做多重比较校正，不能据此宣称最终赢家的置信度。'
+            '官方集按文档文件名分组（未识别的按单页）；真实集按源 PDF；合成集按页，未覆盖共享模板和内容池的相关性。'
+            '“共同正常非空”为双方均正常结束且非空的子集分差，使用子集自己的分母，不等同于全量贡献或因果收益。'
+            '† 表示评分存在回退或降级，完整页数仍保留；正常结束不代表识别正确。</p>')
+
+
 def three_dataset_table(synth, real):
     official_path = D / 'bench/runs/official1651/report.json'
     official = json.loads(official_path.read_text()) if official_path.exists() else {'models': {}}
@@ -532,6 +595,7 @@ def three_dataset_table(synth, real):
             '生成设置和页数全部一致且完成核验时才显示分差；尚未完成的项显示“待测”。'
             '两阶段使用模型预测框，不使用标注框。单训练种子的试点不代表多种子稳定性。</p>')
     out += pilot_stage_comparison_table(pilot)
+    out += pilot_cross_arm_table(pilot)
     reference_path = D / 'portal_src/official_odb_reference.json'
     if reference_path.exists():
         refs = json.loads(reference_path.read_text())
