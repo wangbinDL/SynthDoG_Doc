@@ -63,12 +63,20 @@ if [ "$PHASE" = 2 ] || [ "$PHASE" = all ]; then
         >> $LOGD/enrich_$k.log 2>&1 &
     pids+=($!)
   done
-  for k in news feature lesson; do
-    $PY -u -m synthdog_doc.photo_assign --kind $k --strict --content $C --langs $LANGS --cap 36 --workers 144 \
+  # photos: one call per item, so a process is CPU-bound (GIL) long before the routes are: news (~30k items a wave) on
+  # 4 processes by language; per route 4 x 24 (news) + 3 x 16 + 2 x 24 (enrichment) = 192
+  for k in feature lesson; do
+    $PY -u -m synthdog_doc.photo_assign --kind $k --strict --content $C --langs $LANGS --cap 16 --workers 64 \
         >> $LOGD/photos_$k.log 2>&1 &
     pids+=($!)
   done
-  $PY -u -m synthdog_doc.photo_assign --kind ppt --content $C --langs $LANGS --cap 36 --workers 144 \
+  mapfile -t PGROUPS < <($PY -c "import sys; l = sys.argv[1].split(','); print('\n'.join(','.join(l[i::4]) for i in range(min(4, len(l)))))" "$LANGS")
+  for g in "${!PGROUPS[@]}"; do
+    $PY -u -m synthdog_doc.photo_assign --kind news --strict --content $C --langs "${PGROUPS[$g]}" --cap 24 --workers 96 \
+        >> $LOGD/photos_news_$g.log 2>&1 &
+    pids+=($!)
+  done
+  $PY -u -m synthdog_doc.photo_assign --kind ppt --content $C --langs $LANGS --cap 16 --workers 64 \
       >> $LOGD/photos_ppt.log 2>&1 &
   pids+=($!)
   echo "phase 2 pids ${pids[*]}"
