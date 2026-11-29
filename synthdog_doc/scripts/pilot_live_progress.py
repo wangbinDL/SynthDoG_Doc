@@ -35,7 +35,7 @@ def arm_status(tasks, letter):
     phase = (train.get('platform') or {}).get('phase')
     evaluation_phase = (evaluation.get('platform') or {}).get('phase')
     if evaluation.get('artifact_status') == 'inference_complete':
-        return '预测产物已生成，正在核验评分'
+        return '预测产物已生成；评分进度见结果表'
     if evaluation_phase == 'Running':
         shards = evaluation.get('progress') or {}
         complete = sum(value.get('stage') == 'complete' for value in shards.values())
