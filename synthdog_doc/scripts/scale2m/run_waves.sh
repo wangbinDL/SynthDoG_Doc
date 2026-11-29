@@ -12,6 +12,12 @@
 #      PAUSE=1    wait for $RES/GO_<wave> after each roll (inspect $RES/roll_<wave>/ first)
 #      PAGES      pages per language x document type of a wave (default 111: ~20k pages per wave)
 #      ROOTS_BEFORE, PRIOR_BASE, PRINTED_BASE, PRINTED_PREV: the waves rendered before this run (default: rehearsal)
+#      LANGS      the run's languages (default all 20). Languages share nothing (dedup, ledger and eval checks are per
+#                 language), so the full run is split into lanes: one driver per language group, RUN names apart
+#      RENDER_WORKERS  queues that render (default: WORKERS); the first of WORKERS rolls, generates, plans, verifies
+#      GEN_LOCK=1 lanes generate one at a time (mkdir lock in the queue root): each takes the Sol routes' full
+#                 capacity while the other lane plans / renders / verifies
+#      NEWS_POOLS news pools under content_2m, in order (default news_pool)
 set -u
 RUN=${1:?run}; P=${2:?previous wave}; shift 2; WAVES=("$@")
 CODE=/data/code/ocr/synthdog-noreuse/synthdog_doc
@@ -24,7 +30,10 @@ RES=/data/synthdog-doc/scale-2m/$RUN
 PY=/home/wangbin02/anaconda3/bin/python3
 read -ra WK <<< "${WORKERS:-w0 w1 w2 w3}"
 G=${WK[0]}
-N=${#WK[@]}
+read -ra RW <<< "${RENDER_WORKERS:-${WK[*]}}"
+N=${#RW[@]}
+LANGS=${LANGS:-en,zh-Hans,hi,es,ar,fr,bn,pt,id,ur,ru,de,ja,vi,ko,zh-Hant,tr,fa,th,it}
+LOCK=$Q/GENLOCK
 ROOTS=${ROOTS_BEFORE:-$J/scale2m_rehearsal/w01,$J/scale2m_rehearsal/w02}
 PRIOR=${PRIOR_BASE:-/data/synthdog-doc/content_v2,w01,w02}
 PRINTED_ALL=${PRINTED_BASE:-/data/synthdog-doc/scale-2m/results/printed_all.json}
@@ -38,7 +47,7 @@ submit() {   # submit <worker> <job>; job body on stdin
   mkdir -p $Q/$w/todo $Q/$w/done
   rm -f $Q/$w/done/$j.rc $Q/$w/done/$j.log $Q/$w/done/$j.sh
   { echo "#!/bin/bash"; echo "set -e -u -o pipefail"
-    echo "export RUN=$RUN ASSET=$J/assets_2m_full SDD_ASSET_DIR=$J/assets_2m_full"; echo "cd $CODE"; cat; } \
+    echo "export RUN=$RUN LANGS=$LANGS ASSET=$J/assets_2m_full SDD_ASSET_DIR=$J/assets_2m_full"; echo "cd $CODE"; cat; } \
     > $Q/$w/todo/.$j.tmp && mv $Q/$w/todo/.$j.tmp $Q/$w/todo/$j.sh
   log "SUBMIT $w $j"
 }
@@ -72,30 +81,51 @@ run1() {     # run1 <worker> <job>: submit (body on stdin), wait, one retry
   done
   return $rc
 }
-render_all() {   # render_all <wave> [inject kill]: one part per worker, a failed part rerun once
+lock_gen() {     # one lane generates at a time; a lock whose holder stopped refreshing it for 20 minutes is taken over
+  [ -n "${GEN_LOCK:-}" ] || return 0
+  local t=0
+  until mkdir $LOCK 2>/dev/null; do
+    if [ -e $LOCK/hb ] && [ $(( $(date +%s) - $(stat -c %Y $LOCK/hb) )) -gt 1200 ]; then
+      log "GENLOCK stale (held by $(cat $LOCK/owner 2>/dev/null)): taking it over"; rm -rf $LOCK; continue
+    fi
+    [ $((t % 20)) = 0 ] && log "waiting for GENLOCK (held by $(cat $LOCK/owner 2>/dev/null))"
+    t=$((t + 1)); sleep 15
+  done
+  echo "$RUN $1 $(date '+%T')" > $LOCK/owner; touch $LOCK/hb
+  ( while [ -d $LOCK ] && grep -q "^$RUN " $LOCK/owner 2>/dev/null; do touch $LOCK/hb 2>/dev/null; sleep 60; done ) &
+  log "GENLOCK taken for $1"
+}
+unlock_gen() {
+  [ -n "${GEN_LOCK:-}" ] || return 0
+  grep -q "^$RUN " $LOCK/owner 2>/dev/null && rm -rf $LOCK && log "GENLOCK released"
+  return 0
+}
+trap unlock_gen EXIT
+
+render_all() {   # render_all <wave> [inject kill]: one part per render worker, a failed part rerun once
   local W=$1 k rc
   for k in $(seq 0 $((N - 1))); do
-    echo "bash $S/wave_render.sh $W $k $N ${PROCS:-60} $OUT" | submit ${WK[$k]} render_${W}_$k
+    echo "bash $S/wave_render.sh $W $k $N ${PROCS:-60} $OUT" | submit ${RW[$k]} render_${W}_$k
   done
   if [ "${2:-}" = kill ] && [ $N -gt 1 ]; then
     sleep ${KILL_AFTER:-150}
-    echo render_${W}_1 > $Q/${WK[1]}/KILL          # the worker kills that job only
-    log "INJECT KILL render part 1 of $W on ${WK[1]}"
-    waitjob ${WK[1]} render_${W}_1
+    echo render_${W}_1 > $Q/${RW[1]}/KILL          # the worker kills that job only
+    log "INJECT KILL render part 1 of $W on ${RW[1]}"
+    waitjob ${RW[1]} render_${W}_1
     rc=$?
     [ $rc = 137 ] && log "INJECT killed part 1 (rc 137): rerunning it" || log "INJECT_MISSED part 1 ended rc $rc"
     [ $rc = 99 ] && return 99
     if [ $rc != 0 ]; then
-      echo "bash $S/wave_render.sh $W 1 $N ${PROCS:-60} $OUT" | submit ${WK[1]} render_${W}_1
+      echo "bash $S/wave_render.sh $W 1 $N ${PROCS:-60} $OUT" | submit ${RW[1]} render_${W}_1
     fi
   fi
   for k in $(seq 0 $((N - 1))); do
-    waitjob ${WK[$k]} render_${W}_$k && continue
+    waitjob ${RW[$k]} render_${W}_$k && continue
     rc=$?
     [ $rc = 99 ] && return 99
     log "RERUN render part $k of $W (rc $rc)"
-    echo "bash $S/wave_render.sh $W $k $N ${PROCS:-60} $OUT" | submit ${WK[$k]} render_${W}_$k
-    waitjob ${WK[$k]} render_${W}_$k || return $?
+    echo "bash $S/wave_render.sh $W $k $N ${PROCS:-60} $OUT" | submit ${RW[$k]} render_${W}_$k
+    waitjob ${RW[$k]} render_${W}_$k || return $?
   done
 }
 verify_gate() {  # verify_gate <wave> <tag index> <job suffix>: 0 pass, 1 blocked, other = failure
@@ -113,36 +143,40 @@ EOF
   waitjob $G $j                              # 0 pass, 1 blocked, 2 verify failed, 3 gate failed, 97/99 worker
 }
 
-log "RUN_START $RUN prev $P waves ${WAVES[*]} workers ${WK[*]} inject ${INJECT:-0}"
+log "RUN_START $RUN prev $P waves ${WAVES[*]} workers ${WK[*]} render ${RW[*]} langs $LANGS pages ${PAGES:-111} inject ${INJECT:-0}"
+ALLW=$(printf '%s\n' "${WK[@]}" "${RW[@]}" | sort -u | tr '\n' ' ')
+NW=$(echo $ALLW | wc -w)
 for t in $(seq 1 90); do                     # every worker must be up (fresh heartbeat) before the first job
   up=0
-  for w in "${WK[@]}"; do
+  for w in $ALLW; do
     hb=$(cat $Q/$w/HEARTBEAT 2>/dev/null || echo 0)
     [ $(( $(date +%s) - ${hb:-0} )) -lt 120 ] && up=$((up + 1))
   done
-  [ $up = $N ] && break
-  [ $t = 1 ] && log "waiting for workers ${WK[*]} ($up up)"
-  [ $t = 90 ] && die "workers not up after 30 minutes ($up of $N)"
+  [ $up = $NW ] && break
+  [ $t = 1 ] && log "waiting for workers $ALLW ($up up)"
+  [ $t = 90 ] && die "workers not up after 30 minutes ($up of $NW)"
   sleep 20
 done
-log "WORKERS_UP ${WK[*]}"
+log "WORKERS_UP $ALLW"
 NB=$(echo $ROOTS | tr ',' '\n' | wc -l)
 for i in "${!WAVES[@]}"; do
   W=${WAVES[$i]}
   log "WAVE_START $W (prev $P)"
   run1 $G roll_$W <<EOF || die "roll $W"
 $PY -u scripts/scale2m/wave_roll.py --root $C --prev $P --next $W --printed $PRINTED_PREV --printed-key $P \\
-    --state $RES/roll_state.json --news-pools ${NEWS_POOLS:-news_pool} --plan-pages ${PAGES:-111}
+    --state $RES/roll_state.json --news-pools ${NEWS_POOLS:-news_pool} --plan-pages ${PAGES:-111} --langs $LANGS
 mkdir -p $RES/roll_$W && cp $C/$W/_roll.json $C/$W/_wave.json $C/$W/_ranges.json $RES/roll_$W/
 EOF
   if [ -n "${PAUSE:-}" ]; then
     log "PAUSED before generating $W: touch $RES/GO_$W to continue"
     until [ -e $RES/GO_$W ]; do sleep 20; done
   fi
+  lock_gen $W
   run1 $G gen_$W <<EOF || die "generate $W"
 if [ -e $C/$W/_gen_done ]; then echo GEN_ALREADY_DONE; exit 0; fi
 bash $S/wave_gen.sh $W 0 all
 EOF
+  unlock_gen
   run1 $G plan_$W <<EOF || die "plan $W"
 export PRINTED=$PRINTED_ALL REPAIR=1 SKIP_PROSE=1
 bash $S/wave_plan.sh $W $PRIOR ${PAGES:-111}

@@ -32,6 +32,8 @@ from plan_stream import pid  # noqa: E402
 from synthdog_doc.langs import LANGS  # noqa: E402
 from synthdog_doc.neardup import LSH, MinHasher, jaccard_est  # noqa: E402
 
+import numpy as np  # noqa: E402
+
 KINDS = ["paper", "exam", "ppt", "report", "lesson", "feature", "news", "prose"]
 HEADINGS = {"title", "heading", "subhead", "objectives"}
 LONG = 80
@@ -158,6 +160,43 @@ def _repair(lang, r, removed, key="mid"):
     return out
 
 
+def _unit_sigs(cache_dir, pdir, lang, kind, rows, mh):
+    """{(_idx, unit number): MinHash signature} of every unit of an earlier wave's <kind>.jsonl, kept in
+    <cache_dir>/<wave>/<lang>__<kind>.npz: an earlier wave is finalised and frozen, so its signatures are computed once
+    (keyed by the file's size and mtime) instead of in every later wave (~170 us per unit; ~1.3M units per language
+    by the end of the run)."""
+    f = Path(pdir) / lang / f"{kind}.jsonl"
+    if not cache_dir or not f.exists():
+        return {}
+    st = f.stat()
+    cache = Path(cache_dir) / Path(pdir).name / f"{lang}__{kind}.npz"
+    if cache.exists():
+        try:
+            z = np.load(cache)
+            if int(z["size"]) == st.st_size and float(z["mtime"]) == st.st_mtime:
+                return {(int(i), int(j)): sg for i, j, sg in zip(z["idx"], z["j"], z["sig"])}
+        except Exception:  # noqa: BLE001   (a partial / old cache file is rebuilt)
+            pass
+    idx, js, sigs = [], [], []
+    for r in rows:
+        if not isinstance(r.get("_idx"), int):
+            continue
+        for j, (_, t) in enumerate(_units(r)):
+            idx.append(r["_idx"])
+            js.append(j)
+            sigs.append(mh.signature(t))
+    arr = np.array(sigs, dtype=np.uint64).reshape(-1, mh.n)
+    try:
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        tmp = cache.with_name(cache.stem + ".tmp.npz")
+        np.savez(tmp, idx=np.array(idx, dtype=np.int64), j=np.array(js, dtype=np.int32), sig=arr,
+                 size=st.st_size, mtime=st.st_mtime)
+        tmp.replace(cache)
+    except OSError:
+        pass
+    return {(i, j): sg for i, j, sg in zip(idx, js, arr)}
+
+
 def _exam_base(f):
     """Exams of a wave as generated: <f>.orig (written before the first rewrite) plus rows appended to f after it."""
     orig = f.with_suffix(".jsonl.orig")
@@ -169,7 +208,7 @@ def _exam_base(f):
 
 
 def lang_job(args):
-    lang, content, eval_dirs, prior, skip_prose, waves, printed, repair = args
+    lang, content, eval_dirs, prior, skip_prose, waves, printed, repair, sig_cache = args
     mh = MinHasher(64)
     st = {}
     # 1. prose paragraphs: keep the first occurrence in the language
@@ -223,15 +262,21 @@ def lang_job(args):
     dlsh, dsigs, n_prior = LSH(16), {}, 0
     for pdir in prior:
         shown = (printed or {}).get(Path(pdir).name)   # only what that wave printed (its unprinted packs roll over)
+        shown_p = set(((shown or {}).get("packs") or {}).get(lang) or [])
+        shown_s = set(((shown or {}).get("stories") or {}).get(lang) or [])
         for kind in KINDS:
-            for r in A.read_rows(Path(pdir) / lang / f"{kind}.jsonl"):
+            rows = A.read_rows(Path(pdir) / lang / f"{kind}.jsonl")
+            cached = _unit_sigs(sig_cache, pdir, lang, kind, rows, mh)
+            for r in rows:
                 if kind == "news" and r.get("is_news") is False:
                     continue
-                if shown is not None and not _was_printed(shown, lang, kind, r):
+                if shown is not None and not (r.get("_idx") in shown_s if kind == "news"
+                                              else (r.get("_pid") or pid(lang, kind, r)) in shown_p):
                     continue
-                for _, t in _units(r):
+                for j, (_, t) in enumerate(_units(r)):
                     key = f"prior|{Path(pdir).name}|{kind}|{r.get('_idx')}|{n_prior}"
-                    dsigs[key] = mh.signature(t)
+                    sg = cached.get((r.get("_idx"), j))
+                    dsigs[key] = sg if sg is not None else mh.signature(t)
                     dlsh.add(key, dsigs[key])
                     n_prior += 1
     st["prior_units"] = n_prior
@@ -374,6 +419,8 @@ def main():
     ap.add_argument("--skip-prose", action="store_true", help="the prose pool was deduplicated before the waves were cut")
     ap.add_argument("--waves", action="store_true", help="wave mode: units of this wave are checked against each other")
     ap.add_argument("--repair-exams", action="store_true", help="replace repeated exam questions with new ones (Sol, mid key)")
+    ap.add_argument("--sig-cache", default=None, help="dir for the MinHash signatures of earlier waves' units (computed "
+                                                      "once per wave, reused by every later wave)")
     ap.add_argument("--prior-printed", default=None, help="JSON {wave: {packs: {lang: [pid]}, stories: {lang: [idx]}}} "
                                                           "(verify_noreuse.py --printed-out): only printed prior items")
     a = ap.parse_args()
@@ -383,7 +430,7 @@ def main():
     ledger, stats = {"news": {}}, {}
     with ProcessPoolExecutor(a.procs) as ex:
         for lang, st, excl, exs in ex.map(lang_job, [(lg, a.content, evals, prior, a.skip_prose, a.waves or bool(prior),
-                                                      printed, a.repair_exams)
+                                                      printed, a.repair_exams, a.sig_cache)
                                                      for lg in a.langs.split(",")]):
             stats[lang] = dict(st, examples=exs)
             for kind, pids in excl.items():

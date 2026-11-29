@@ -3,7 +3,7 @@
 # cross-wave / in-wave near-duplicate exclusion (finalize_library.py --waves [--prior]), then the no-reuse plan.
 # usage: wave_plan.sh <wave> [earlier waves, comma separated, e.g. w01; absolute paths for other roots] [pages per
 #        language x type, default 111]
-# env: RUN (log dir name), ASSET (photo pool: the plan counts usable photos as the renderer will), PRINTED (printed
+# env: LANGS (default all 20), RUN (log dir name), ASSET (photo pool: the plan counts usable photos as the renderer will), PRINTED (printed
 #      ledger, finalize --prior-printed), REPAIR=1 (repair repeated exam questions), SKIP_PROSE=1, FORCE=1 (redo a
 #      finalised wave; without it a wave with _exclude.json + _plan.jsonl is left as it is)
 set -u -o pipefail
@@ -11,7 +11,7 @@ W=${1:?wave}; PRIOR_W=${2:-}; PAGES=${3:-111}
 ROOT=/mnt/wangbin02-jfs/processed/synthdog_doc/content_2m
 C=$ROOT/$W
 PY=/home/wangbin02/anaconda3/bin/python3
-LANGS=en,zh-Hans,hi,es,ar,fr,bn,pt,id,ur,ru,de,ja,vi,ko,zh-Hant,tr,fa,th,it
+LANGS=${LANGS:-en,zh-Hans,hi,es,ar,fr,bn,pt,id,ur,ru,de,ja,vi,ko,zh-Hant,tr,fa,th,it}
 LOG=/data/synthdog-doc/scale-2m/logs/${RUN:-rehearsal}/$W/plan.log
 export SDD_ASSET_DIR=${ASSET:-/mnt/wangbin02-jfs/processed/synthdog_doc/assets_2m}
 mkdir -p "$(dirname "$LOG")"
@@ -22,7 +22,8 @@ for p in ${PRIOR_W//,/ }; do case $p in /*) d=$p ;; *) d=$ROOT/$p ;; esac; PRIOR
 if [ -s $C/_exclude.json ] && [ -s $C/_plan.jsonl ] && [ -z "${FORCE:-}" ]; then
   echo "WAVE_PLAN_ALREADY_DONE $W (FORCE=1 redoes it)"; exit 0
 fi
-EXTRA=(${PRINTED:+--prior-printed $PRINTED} ${REPAIR:+--repair-exams} ${SKIP_PROSE:+--skip-prose})
+EXTRA=(${PRINTED:+--prior-printed $PRINTED} ${REPAIR:+--repair-exams} ${SKIP_PROSE:+--skip-prose}
+       --sig-cache ${SIG_CACHE:-$ROOT/_sigcache})              # earlier waves' MinHash signatures, computed once
 cd /data/code/ocr/synthdog-noreuse/synthdog_doc
 {
   echo "START $(date) wave $W prior ${PRIOR:-none} pages $PAGES"
