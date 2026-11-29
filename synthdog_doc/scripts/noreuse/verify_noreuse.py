@@ -65,6 +65,10 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--procs", type=int, default=32)
     ap.add_argument("--content", default="", help="content roots of the waves (story ids -> news-pool ids)")
+    ap.add_argument("--eval", default="/data/synthdog-doc/bench/bench900,/data/synthdog-doc/bench/bench1080,"
+                                      "/data/synthdog-doc/evalset/release/v1",
+                    help="eval sets (dirs with omnidocbench_gt.json): printed body paragraphs identical to an eval "
+                         "paragraph (after norm) are counted per wave -- a last check behind finalize's near-dup exclusion")
     ap.add_argument("--printed-out", default=None, help="write {wave: {packs: {lang: [pid]}, stories: {lang: [idx]}}} "
                                                         "of what each wave printed (finalize_library.py --prior-printed)")
     a = ap.parse_args()
@@ -85,6 +89,31 @@ def main():
         for res in ex.map(scan, files, chunksize=4):
             pages += res
     rep = {"shards": len(files), "plan_chunks": len(plan), "pages": len(pages)}
+    by_lang = {}
+    for p in pages:                           # pages per wave tag ("0", "1", ... or "_" for one wave) and language
+        w = p["shard"].split(":", 1)[0] if ":" in p["shard"] else "_"
+        by_lang.setdefault(w, collections.Counter())[p["lang"]] += 1
+    rep["pages_by_lang"] = {w: dict(c) for w, c in by_lang.items()}
+    ev = set()
+    for ed in (x for x in a.eval.split(",") if x):
+        g = Path(ed) / "omnidocbench_gt.json"
+        for page in json.loads(g.read_text(encoding="utf-8")) if g.exists() else []:
+            for b in page.get("layout_dets") or []:
+                t = norm(b.get("text") or "")
+                if len(t) >= 40:
+                    ev.add(fp(t))
+    hits, hit_pages = collections.Counter(), {}
+    for p in pages:
+        n = sum(1 for h in p["long"] if h in ev)
+        if n:
+            w = p["shard"].split(":", 1)[0] if ":" in p["shard"] else "_"
+            hits[w] += n
+            hit_pages.setdefault(w, [])
+            if len(hit_pages[w]) < 10:
+                hit_pages[w].append(p["name"])
+    rep["eval_paragraphs"] = len(ev)
+    rep["eval_hits"] = {w: hits.get(w, 0) for w in rep["pages_by_lang"]}
+    rep["eval_hit_pages"] = hit_pages
     # 1. completeness
     by_chunk = collections.Counter(p["shard"] for p in pages)
     rep["missing_chunks"] = sorted(set(plan) - set(by_chunk))

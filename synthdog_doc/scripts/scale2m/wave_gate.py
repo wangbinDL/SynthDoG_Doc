@@ -1,0 +1,89 @@
+"""Gate of a rendered wave of the 2M run (scale-up reviews, 2026-11-30). Blocking checks stop the pipeline; warnings
+are reported. Reads the acceptance report (verify_noreuse.py over all waves so far: the ledger is checked across waves)
+and the wave's plan / finalise stats. A check whose input is missing from the report blocks (fail closed).
+
+  python3 wave_gate.py --verify verify_all.json --wave 3: --plan <c>/w05/_plan.jsonl --stats <c>/w05/_exclude.stats.json
+--wave is the wave's tag prefix in the report ("3:" = 4th root of the verify run; "" when it was verified alone).
+exit 0 = pass, 1 = blocked; prints one JSON line with every check.
+"""
+import argparse
+import json
+import sys
+from collections import Counter
+
+BLOCK_LANG_PAGES = 0.98      # every language prints >= 98 % of its planned pages
+WARN_DUP_ALL, WARN_DUP_KIND = 0.015, 0.05
+WARN_RENDER_ERR = 0.0005
+WARN_EXAM_REMOVED = 0.15     # exam questions that repeated an earlier one (before repair)
+WARN_EXAM_LOST = 0.08        # ... and stayed lost (not repaired)
+WARN_EXAM_DROPPED = 0.03     # exams dropped for keeping < 60 % of their questions
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--verify", required=True)
+    ap.add_argument("--wave", required=True)
+    ap.add_argument("--plan", required=True)
+    ap.add_argument("--stats", default=None)
+    a = ap.parse_args()
+    v = json.loads(open(a.verify).read())
+    plan = [json.loads(x) for x in open(a.plan, encoding="utf-8") if x.strip()]
+    tag = a.wave.rstrip(":") or "_"
+    block, warn, info = {}, {}, {}
+    for k in ("ledger", "missing_chunks", "pages_by_lang", "eval_hits"):
+        if k not in v:
+            block[f"report_lacks_{k}"] = True
+    # blocking
+    led = v.get("ledger") or {}
+    for k in ("packs_in_two_documents", "stories_on_two_pages", "pages_with_pack_not_planned_for_chunk",
+              "story_not_planned_for_chunk"):
+        if led.get(k):
+            block[k] = led[k]
+    miss = [c for c in v.get("missing_chunks") or [] if c.startswith(a.wave)]
+    if miss:
+        block["empty_chunks"] = miss[:20]
+    want = Counter()
+    for c in plan:
+        want[c["lang"]] += c["pages"]
+    got = Counter((v.get("pages_by_lang") or {}).get(tag) or {})
+    short = {lg: round(got[lg] / want[lg], 4) for lg in want if got[lg] < BLOCK_LANG_PAGES * want[lg]}
+    if short:
+        block["languages_below_98pct"] = short
+    info["pages"] = sum(got.values())
+    info["planned"] = sum(want.values())
+    ev = (v.get("eval_hits") or {}).get(tag)
+    if ev is None and "eval_hits" in v:
+        block["eval_hits_missing_for_wave"] = tag
+    elif ev:
+        block["eval_contamination"] = {"paragraphs": ev, "pages": (v.get("eval_hit_pages") or {}).get(tag)}
+    # warnings
+    pages = v.get("pages") or 1
+    errs = sum((v.get("render_errors") or {}).values())
+    if errs / pages > WARN_RENDER_ERR:
+        warn["render_error_rate"] = round(errs / pages, 5)
+    tot = v.get("reuse_total") or {}
+    if (tot.get("dup_para_share") or 0) > WARN_DUP_ALL:
+        warn["dup_share_all"] = tot["dup_para_share"]
+    for t, c in (v.get("reuse") or {}).items():
+        if (c.get("dup_para_share") or 0) > WARN_DUP_KIND:
+            warn[f"dup_share_{t}"] = c["dup_para_share"]
+    if a.stats:
+        st = json.loads(open(a.stats).read())
+        q = Counter()
+        for lg in st.values():
+            q.update({k: x for k, x in (lg.get("exam_questions") or {}).items() if isinstance(x, int)})
+        if q["questions"]:
+            info["exam_questions"] = dict(q)
+            if q["removed"] / q["questions"] > WARN_EXAM_REMOVED:
+                warn["exam_removed_share"] = round(q["removed"] / q["questions"], 4)
+            if (q["removed"] - q["repaired"]) / q["questions"] > WARN_EXAM_LOST:
+                warn["exam_lost_share"] = round((q["removed"] - q["repaired"]) / q["questions"], 4)
+            if q["exams"] and q["dropped_packs"] / q["exams"] > WARN_EXAM_DROPPED:
+                warn["exam_dropped_share"] = round(q["dropped_packs"] / q["exams"], 4)
+    res = {"wave": a.wave, "pass": not block, "block": block, "warn": warn, "info": info}
+    print(json.dumps(res, ensure_ascii=False), flush=True)
+    sys.exit(0 if not block else 1)
+
+
+if __name__ == "__main__":
+    main()

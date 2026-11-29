@@ -278,10 +278,11 @@ SEED_PREF = {"paper": "finepdfs", "report": "finepdfs", "lesson": "finepdfs", "e
              "feature": "fineweb2"}
 
 
-def job_list(out, lang, counts, seed, seeds_dir=None):
+def job_list(out, lang, counts, seed, seeds_dir=None, lo=None):
     """Deterministic jobs for one language: (kind, idx, prompt, provenance). Job (kind, i) does not depend on the
     counts: its topic / structure / names come from its own rng, and seeds are dealt without replacement from a fixed
-    shuffled order of the preferred source, kind k of the m kinds sharing a source taking positions k, k + m, ..."""
+    shuffled order of the preferred source, kind k of the m kinds sharing a source taking positions k, k + m, ...
+    lo: {kind: first index} -- jobs below it are not built (the 2M waves' index ranges start in the thousands)"""
     L = LANGS[lang]
     ctx = dict(lname=L.name, native=L.native, countries=", ".join(L.countries))
     sdir = Path(seeds_dir or Path(out) / "seeds")
@@ -303,7 +304,7 @@ def job_list(out, lang, counts, seed, seeds_dir=None):
     for kind in kinds:
         src = eff[kind]
         m, r = len(sharing[src]), sharing[src].index(kind)
-        for i in range(counts.get(kind, 0)):
+        for i in range((lo or {}).get(kind, 0), counts.get(kind, 0)):
             rng = random.Random(f"{seed}|{lang}|{kind}|{i}|v2")
             fill, topic, params, struct = topic_and_params(kind, rng)
             pos = r + m * i
@@ -505,6 +506,8 @@ def main():
     ap.add_argument("--ds-cap", type=int, default=64, help="requests in flight on the DeepSeek route in this process")
     ap.add_argument("--paper-model", default=None, help="override the paper model (e.g. the Sol id while DeepSeek is down)")
     ap.add_argument("--paper-effort", default=None, help="paper reasoning effort: default / low (the default) / none")
+    ap.add_argument("--ranges", default=None, help="JSON {lang: {kind: [first, end]}}: per language and kind job index "
+                                                   "ranges (overrides --first / --counts; waves with carried-over packs)")
     ap.add_argument("--exam-style", default=EXAM_STYLE, help="legacy (the pilot's exams), v2.4 (sampled syllabus units) or v2.3 (rejected)")
     ap.add_argument("--dry", action="store_true", help="print one prompt per kind and exit")
     a = ap.parse_args()
@@ -523,16 +526,21 @@ def main():
     for m in (SOL, DEEPSEEK):
         _sems[m] = threading.Semaphore(CONC[m])
     counts = {k: int(v) for k, v in (x.split("=") for x in a.counts.split(","))}
+    ranges = json.loads(Path(a.ranges).read_text()) if a.ranges else None
     jobs = []
     for lang in a.langs.split(","):
+        if ranges is not None:
+            rg = ranges.get(lang) or {}
+            counts = {k: int(v[1]) for k, v in rg.items() if v[1] > v[0]}
+            lo = {k: int(v[0]) for k, v in rg.items()}
         (Path(a.out) / lang).mkdir(parents=True, exist_ok=True)
         done = set()
         for kind in counts:
             p = Path(a.out) / lang / f"{kind}.jsonl"
             if p.exists():                   # a line cut by a killed writer is skipped (that pack is redone)
                 done |= {(kind, d["_idx"]) for d in _json_lines(p)}
-        for kind, i, prompt, prov in job_list(a.out, lang, counts, a.seed, a.seeds):
-            if i >= a.first and (kind, i) not in done:
+        for kind, i, prompt, prov in job_list(a.out, lang, counts, a.seed, a.seeds, lo if ranges is not None else None):
+            if i >= (lo.get(kind, 0) if ranges is not None else a.first) and (kind, i) not in done:
                 jobs.append((lang, kind, i, prompt, prov))
     if a.dry:
         seen = set()

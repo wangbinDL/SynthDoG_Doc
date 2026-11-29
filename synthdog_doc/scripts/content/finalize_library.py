@@ -69,51 +69,97 @@ def _was_printed(shown, lang, kind, r):
     return (r.get("_pid") or pid(lang, kind, r)) in set((shown.get("packs") or {}).get(lang) or [])
 
 
-def _exam_by_question(r, match):
-    """Drop the questions of an exam pack that repeat an eval page or an earlier pack (stem, options, sub-questions,
-    passage, pairs). Returns (pack or None when too few questions are left, stats). The renderer numbers questions
-    itself, so removing some keeps the numbering; marks and the question count in the instructions follow."""
-    n0 = sum(len(sec.get("questions") or []) for sec in r.get("sections") or [])
-    st = {"questions": n0, "removed": 0, "_pid": r.get("_pid")}
-    secs = []
-    for sec in r.get("sections") or []:
-        keep = []
-        for q in sec.get("questions") or []:
-            hit = False
-            for key, text in A.strings(q):
-                if key in A.FURNITURE:
-                    continue
-                for part in re.split(r"\n+", text):
-                    t = A.norm(part)
-                    if len(t) >= A.PARA_MIN and match(t):
-                        hit = True
-                        break
-                if hit:
-                    break
-            if hit:
-                st["removed"] += 1
+def _q_hit(q, match):
+    """True when a question repeats an eval page or an earlier pack (stem, options, sub-questions, passage, pairs)."""
+    for key, text in A.strings(q):
+        if key in A.FURNITURE:
+            continue
+        for part in re.split(r"\n+", text):
+            t = A.norm(part)
+            if len(t) >= A.PARA_MIN and match(t):
+                return True
+    return False
+
+
+def _exam_split(r, match):
+    """Section slots of an exam pack with its repeated questions taken out (None at their position) + the removed ones
+    as (section, position, question)."""
+    slots, removed = [], []
+    for si, sec in enumerate(r.get("sections") or []):
+        row = []
+        for qi, q in enumerate(sec.get("questions") or []):
+            if _q_hit(q, match):
+                row.append(None)
+                removed.append((si, qi, q))
             else:
-                keep.append(q)
-        if keep:
-            secs.append(dict(sec, questions=keep))
-    n1 = n0 - st["removed"]
-    if n1 < max(Q_MIN, Q_KEEP * n0):
-        st["dropped_packs"] = 1
-        return None, st
-    if not st["removed"]:
-        return r, st
-    out = dict(r, sections=secs, _qdedup={"removed": st["removed"], "kept": n1})
-    marks = [q.get("marks") for sec in secs for q in sec["questions"]]
+                row.append(q)
+        slots.append(row)
+    return slots, removed
+
+
+def _exam_rebuild(r, slots, n0, n_repaired=0):
+    """The pack from its slots (empty ones dropped). None when fewer than max(Q_MIN, Q_KEEP x n) questions are left, n
+    the exam's question count as generated (a carried exam is checked again in the next wave: _qdedup accumulates).
+    The renderer numbers questions itself; marks and the question count in the instructions follow."""
+    secs = [dict(sec, questions=[q for q in row if q is not None])
+            for sec, row in zip(r.get("sections") or [], slots)]
+    secs = [x for x in secs if x["questions"]]
+    n1 = sum(len(x["questions"]) for x in secs)
+    was = r.get("_qdedup") or {}
+    n_gen = was.get("orig") or ((was["kept"] + was["removed"] - was["repaired"]) if was else n0)
+    if n1 < max(Q_MIN, Q_KEEP * n_gen):
+        return None
+    if n1 == n0 and not n_repaired:
+        return r
+    out = dict(r, sections=secs, _qdedup={"orig": n_gen, "removed": was.get("removed", 0) + n0 - n1 + n_repaired,
+                                          "repaired": was.get("repaired", 0) + n_repaired, "kept": n1})
+    marks = [q.get("marks") for x in secs for q in x["questions"]]
     if marks and all(isinstance(m, (int, float)) for m in marks):
         out["max_marks"] = int(sum(marks))
-    if isinstance(r.get("instructions"), list):
+    if isinstance(r.get("instructions"), list) and n1 != n0:
         out["instructions"] = [re.sub(rf"\b{n0}\b", str(n1), x) if isinstance(x, str) else x for x in r["instructions"]]
-    st["cleaned_packs"] = 1
-    return out, st
+    return out
+
+
+REPAIR_PROMPT = """You edit an exam paper written in {lname} ({subject}; {level}). Some of its questions repeat questions
+printed in other papers and must be replaced. For each question below write ONE new question for the same paper: same
+"type", same "marks", same syllabus topic and difficulty, same answer format, but a different situation, different numbers
+and different names -- not a paraphrase of the original and not a standard textbook example. Keep inline LaTeX $...$ for
+formulas. Write in {lname}.
+QUESTIONS TO REPLACE (JSON): {questions}
+Return ONLY JSON: {{"questions": [one object per input question, in the same order, with the same keys]}}"""
+
+
+def _repair(lang, r, removed, key="mid"):
+    """New questions for the removed ones (one Sol call per exam); None where the answer is unusable."""
+    from synthdog_doc import llm   # noqa: PLC0415
+    qs = [q for _, _, q in removed]
+    keep = ("type", "stem", "options", "pairs", "passage", "subquestions", "marks")
+    prompt = REPAIR_PROMPT.format(lname=LANGS[lang].name, subject=r.get("subject", ""), level=r.get("level", ""),
+                                  questions=json.dumps([{k: q[k] for k in keep if k in q} for q in qs], ensure_ascii=False))
+    try:
+        text, _ = llm.call("pool:sol", prompt, max_tokens=8000, effort="low", key=key, json_mode=True, retries=3)
+        ans = llm.extract_json(text)
+        ans = ans.get("questions") if isinstance(ans, dict) else ans
+    except Exception:  # noqa: BLE001
+        return [None] * len(qs)
+    out = []
+    for i, q in enumerate(qs):
+        a = ans[i] if isinstance(ans, list) and i < len(ans) else None
+        ok = isinstance(a, dict) and a.get("type") == q.get("type") and isinstance(a.get("stem"), str) and a["stem"].strip()
+        if ok and q.get("type") == "mcq":
+            ok = isinstance(a.get("options"), list) and len(a["options"]) >= 3
+        if ok and q.get("type") == "match":
+            ok = isinstance(a.get("pairs"), list) and len(a["pairs"]) >= 3
+        if ok and q.get("type") == "passage":
+            ok = isinstance(a.get("passage"), str) and len(a["passage"]) > 200
+        out.append(dict(q, **{k: a[k] for k in keep if k in a and k != "marks"}, has_figure=False,
+                            figure_kind="none", _repaired=True) if ok else None)
+    return out
 
 
 def lang_job(args):
-    lang, content, eval_dirs, prior, skip_prose, waves, printed = args
+    lang, content, eval_dirs, prior, skip_prose, waves, printed, repair = args
     mh = MinHasher(64)
     st = {}
     # 1. prose paragraphs: keep the first occurrence in the language
@@ -181,25 +227,46 @@ def lang_job(args):
     st["prior_units"] = n_prior
     excl, released, examples, reason, tolerated, qtot, cleaned = {}, {}, [], {}, {}, {}, {}
     dup_chars = DUP_CHARS if LANGS[lang].segment in ("cjk", "thai") else DUP_CHARS_SPACED
+    match = lambda t: near(lsh, sigs, mh.signature(t)) or near(dlsh, dsigs, mh.signature(t))   # noqa: E731
+    pending = []
+
+    def _exam_done(r, slots, n0, n_rep):
+        out = _exam_rebuild(r, slots, n0, n_rep)
+        if out is None:
+            excl.setdefault("exam", []).append(r.get("_pid") or pid(lang, "exam", r))
+            reason["exam_questions"] = reason.get("exam_questions", 0) + 1
+            qtot["dropped_packs"] = qtot.get("dropped_packs", 0) + 1
+        elif out is not r:
+            cleaned[r["_idx"]] = out
+            qtot["cleaned_packs"] = qtot.get("cleaned_packs", 0) + 1
+
     for kind in KINDS:
         if kind == "exam":
             cleaned = {}
-        rows = A.read_rows(Path(content) / lang / f"{kind}.jsonl")
+        src = Path(content) / lang / f"{kind}.jsonl"
+        if kind == "exam" and waves and src.with_suffix(".jsonl.orig").exists():
+            src = src.with_suffix(".jsonl.orig")      # a rerun starts from the exams as they were before this pass
+        rows = A.read_rows(src)
         for r in sorted(rows, key=lambda r: r.get("_idx", 0)) if waves else rows:
             if kind == "news" and r.get("is_news") is False:
                 continue
-            if kind == "exam" and waves:
-                r, qstat = _exam_by_question(r, lambda t: near(lsh, sigs, mh.signature(t)) or near(dlsh, dsigs,
-                                                                                            mh.signature(t)))
-                for k, v in qstat.items():
-                    if not k.startswith("_"):
-                        qtot[k] = qtot.get(k, 0) + v
-                if r is None:
-                    excl.setdefault(kind, []).append(qstat["_pid"])
-                    reason["exam_questions"] = reason.get("exam_questions", 0) + 1
-                    continue
-                if qstat.get("removed"):
-                    cleaned[r["_idx"]] = r
+            if kind == "exam" and waves:      # exams: by question, not by pack (see _exam_split / _repair)
+                slots, removed = _exam_split(r, match)
+                n0 = sum(len(row) for row in slots)
+                qtot["exams"] = qtot.get("exams", 0) + 1
+                qtot["questions"] = qtot.get("questions", 0) + n0
+                qtot["removed"] = qtot.get("removed", 0) + len(removed)
+                kept = dict(r, sections=[dict(sec, questions=[q for q in row if q is not None])
+                                         for sec, row in zip(r.get("sections") or [], slots)])
+                for j, (_, t) in enumerate(_units(kept)):
+                    key = f"self|exam|{r.get('_idx')}|{j}"
+                    dsigs[key] = mh.signature(t)
+                    dlsh.add(key, dsigs[key])
+                if removed and repair:
+                    pending.append((r, slots, removed, n0))
+                else:
+                    _exam_done(r, slots, n0, 0)
+                continue
             hits, units = [], list(_units(r))
             for key, t in units:
                 s = mh.signature(t)
@@ -227,11 +294,34 @@ def lang_job(args):
                     key = f"self|{kind}|{r.get('_idx')}|{j}"
                     dsigs[key] = mh.signature(t)
                     dlsh.add(key, dsigs[key])
+        if kind == "exam" and pending:                 # repair pass: new questions for the removed ones, in parallel,
+            from concurrent.futures import ThreadPoolExecutor as _TP   # noqa: PLC0415
+            from synthdog_doc import llm   # noqa: PLC0415
+            llm.set_pool_cap("sol", 2)                 # then checked in index order like any other unit
+            with _TP(8) as tp:
+                answers = list(tp.map(lambda x: _repair(lang, x[0], x[2]), pending))
+            for (r, slots, removed, n0), new in zip(pending, answers):
+                n_rep = 0
+                for (si, qi, _), q in zip(removed, new):
+                    if q is None:
+                        qtot["repair_invalid"] = qtot.get("repair_invalid", 0) + 1
+                        continue
+                    if _q_hit(q, match):
+                        qtot["repair_rehit"] = qtot.get("repair_rehit", 0) + 1
+                        continue
+                    slots[si][qi] = q
+                    n_rep += 1
+                    for j, (_, t) in enumerate(_units({"q": q})):
+                        key = f"self|exam|{r.get('_idx')}|r{qi}.{si}.{j}"
+                        dsigs[key] = mh.signature(t)
+                        dlsh.add(key, dsigs[key])
+                qtot["repaired"] = qtot.get("repaired", 0) + n_rep
+                _exam_done(r, slots, n0, n_rep)
         if kind == "exam" and cleaned:                 # exams that lost repeated questions: rewrite the wave's file
             f = Path(content) / lang / "exam.jsonl"
             if not f.with_suffix(".jsonl.orig").exists():
                 shutil.copy2(f, f.with_suffix(".jsonl.orig"))
-            rows = [cleaned.get(x.get("_idx"), x) for x in A.read_rows(f)]
+            rows = [cleaned.get(x.get("_idx"), x) for x in A.read_rows(f.with_suffix(".jsonl.orig"))]
             tmp = f.with_suffix(".jsonl.tmp")
             tmp.write_text("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in rows), encoding="utf-8")
             tmp.replace(f)
@@ -254,6 +344,7 @@ def main():
     ap.add_argument("--prior", default="", help="content directories of the earlier waves (comma separated)")
     ap.add_argument("--skip-prose", action="store_true", help="the prose pool was deduplicated before the waves were cut")
     ap.add_argument("--waves", action="store_true", help="wave mode: units of this wave are checked against each other")
+    ap.add_argument("--repair-exams", action="store_true", help="replace repeated exam questions with new ones (Sol, mid key)")
     ap.add_argument("--prior-printed", default=None, help="JSON {wave: {packs: {lang: [pid]}, stories: {lang: [idx]}}} "
                                                           "(verify_noreuse.py --printed-out): only printed prior items")
     a = ap.parse_args()
@@ -263,7 +354,7 @@ def main():
     ledger, stats = {"news": {}}, {}
     with ProcessPoolExecutor(a.procs) as ex:
         for lang, st, excl, exs in ex.map(lang_job, [(lg, a.content, evals, prior, a.skip_prose, a.waves or bool(prior),
-                                                      printed)
+                                                      printed, a.repair_exams)
                                                      for lg in a.langs.split(",")]):
             stats[lang] = dict(st, examples=exs)
             for kind, pids in excl.items():
