@@ -46,8 +46,8 @@ def load(content, lang, kind):
     ok = set(C.pack_index(lang, kind))
     p = Path(content) / lang / f"{kind}.jsonl"
     rows = [json.loads(x) for x in open(p, encoding="utf-8") if x.strip()] if p.exists() else []
-    return [{"_idx": r["_idx"], "_pid": r.get("_pid") or pid(lang, kind, r), "fmt": r.get("format")}
-            for r in rows if r["_idx"] in ok]
+    return [{"_idx": r["_idx"], "_pid": r.get("_pid") or pid(lang, kind, r), "fmt": r.get("format"),
+             "_roll_n": r.get("_roll_n") or 0} for r in rows if r["_idx"] in ok]
 
 
 def photo_counts(lang, kind):
@@ -80,9 +80,11 @@ def main():
         for kind in sorted(set(PACK_KIND[t] for t in types if t in PACK_KIND)):   # sorted: same plan in every run
             rows = [r for r in load(a.content, lang, kind) if r["_pid"] not in set(used.get(lang, {}).get(kind, []))]
             rng.shuffle(rows)
-            free[kind] = rows
+            rows.sort(key=lambda r: r["_roll_n"])   # carried items first (popped from the end), else after a second
+            free[kind] = rows                        # unprinted wave they retire (2M canary w05: 5-34 % of printed)
         news = [r for r in load(a.content, lang, "news") if r["_pid"] not in set(used.get("news", {}).get(lang, []))]
         rng.shuffle(news)
+        news.sort(key=lambda r: -r["_roll_n"])          # carried stories first (dealt from the front)
         ph = photo_counts(lang, "feature")
         # paper packs are shared by the two paper layouts: alternate
         lang_chunks = []
