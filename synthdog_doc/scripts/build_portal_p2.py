@@ -524,6 +524,9 @@ def three_dataset_table(synth, real):
         progress = pilot['progress_snapshot']
         freshness = '状态观测已过期，等待刷新' if progress.get('stale') else '运行状态核验时间'
         out += f'<p class="note">{e(freshness)}：{e(progress["observed_at"])}。步数到顶后仍须通过存点与数据消费验收。</p>'
+    if (D / 'portal/pilot-progress/latest.html').is_file():
+        out += ('<p><a href="pilot-progress/latest.html">查看小时进度快照：已完成 / 进行中 / 剩余</a>'
+                ' · <a href="pilot-progress/latest.md">下载文字版</a></p>')
     out += f'<p class="note">{e(pilot.get("note", "微调结果只在训练完成、checkpoint 核验和同配置评测通过后填入。"))}</p>'
     out += ('<p class="note">括号内为相对同种预测方式原始模型的分差。只有数据版本、标注、评分器、'
             '生成设置和页数全部一致且完成核验时才显示分差；尚未完成的项显示“待测”。'

@@ -1,0 +1,260 @@
+"""Archive observed pilot progress once an hour, called by the existing publisher."""
+import argparse
+import ast
+import datetime as dt
+import fcntl
+import hashlib
+import html
+import json
+import math
+import os
+import re
+from pathlib import Path
+
+from pilot_live_progress import ARMS, accepted, failed, latest_attempt, project_progress
+
+LOCAL = dt.timezone(dt.timedelta(hours=8))
+RECIPES = {
+    'A_real_synth': ('A：真实五任务 + 合成整页', 5197824, 20304),
+    'B_synth': ('B：仅合成整页', 204288, 798),
+    'C_synth_elements': ('C：合成整页 + 布局 + 裁块', 2001152, 7817),
+}
+
+
+def elapsed_seconds(value):
+    if not isinstance(value, str) or not re.fullmatch(r'(?:\d+[dhms]\s*)+', value):
+        return None
+    return sum(int(n) * {'d': 86400, 'h': 3600, 'm': 60, 's': 1}[u]
+               for n, u in re.findall(r'(\d+)([dhms])', value))
+
+
+def read_log(path):
+    """Read a bounded snapshot; logs and paths remain outside the public report."""
+    try:
+        with path.open('rb') as stream:
+            stat = os.fstat(stream.fileno())
+            start = max(0, stat.st_size - 524288)
+            stream.seek(start)
+            raw = stream.read(stat.st_size - start)
+        return {'text': raw.decode(errors='replace'), 'mtime': stat.st_mtime,
+                'tail_sha256': hashlib.sha256(raw).hexdigest(), 'bytes_read': len(raw)}
+    except FileNotFoundError:
+        return {}
+
+
+def speed_window(log, steps, now):
+    """Use exactly the watcher's step and 20 preceding consecutive log records."""
+    if not log or not -60 <= now.timestamp() - log['mtime'] <= 300:
+        return None
+    end, total = steps
+    if end < 21 or end == total:
+        return None
+    records = {}
+    for line in log['text'].replace('\r', '\n').splitlines():
+        if not line.startswith("{'loss':"):
+            continue
+        try:
+            row = ast.literal_eval(line)
+            step, budget = map(int, row['global_step/max_steps'].split('/'))
+            elapsed = elapsed_seconds(row['elapsed_time'])
+            finite = all(math.isfinite(float(row[k])) for k in ('loss', 'grad_norm'))
+        except (ValueError, KeyError, TypeError, SyntaxError):
+            continue
+        if budget == total and elapsed is not None:
+            records[step] = (elapsed, finite)
+    window = [records.get(step) for step in range(end - 20, end + 1)]
+    if any(row is None or not row[1] for row in window):
+        return None
+    if any(b[0] <= a[0] for a, b in zip(window, window[1:])):
+        return None
+    duration = window[-1][0] - window[0][0]
+    return {'first_step': end - 20, 'last_step': end, 'elapsed_seconds': duration,
+            'seconds_per_step': duration / 20,
+            'remaining_compute_seconds': (total - end) * duration / 20}
+
+
+def training_accepted(train, acceptance, receipt, arm):
+    return (not failed(train) and not failed(acceptance) and
+            (train.get('platform') or {}).get('phase') == 'Succeeded' and
+            str(train.get('client_exit')) == '0' and
+            accepted(acceptance, 'training_accepted') and
+            (acceptance.get('platform') or {}).get('phase') == 'Succeeded' and
+            receipt.get('status') == 'training_accepted' and receipt.get('arm') == arm and
+            bool(train.get('run_dir')) and receipt.get('run_dir') == train['run_dir'] and
+            bool(train.get('rjob')) and receipt.get('terminal_record', {}).get('rjob') == train['rjob'])
+
+
+def make_report(snapshot, pilot, logs, now, acceptance_receipts=None):
+    acceptance_receipts = acceptance_receipts or {}
+    # Hide unbound acceptance assertions before projecting the human-facing status.
+    projected = json.loads(json.dumps(snapshot))
+    qualified = {}
+    for arm, letter in ARMS.items():
+        train = latest_attempt(projected['tasks'], 'train_arm_' + letter)
+        acceptance = latest_attempt(projected['tasks'], 'accept_arm_' + letter)
+        qualified[arm] = training_accepted(train, acceptance, acceptance_receipts.get(letter, {}), arm)
+        if not qualified[arm]:
+            acceptance['artifact_status'] = None
+            # An unaccepted new training attempt cannot inherit an older evaluation.
+            latest_attempt(projected['tasks'], 'eval_arm_' + letter).clear()
+    progress = project_progress(projected, now)
+    completed, running, remaining = [], [], []
+    windows = {}
+    baseline_count = sum(score.get('status') == 'verified'
+                         for stage in pilot.get('baselines', {}).values()
+                         for score in stage.get('results', {}).values())
+    model_scores = {run['arm']: sum(score.get('status') == 'verified'
+                                   for stage in run.get('stages', {}).values()
+                                   for score in stage.get('results', {}).values())
+                    for run in pilot.get('runs', [])}
+    score_count = sum(model_scores.values())
+    completed.append(['原模型同配置基线', f'{baseline_count} / 6 项已核验发布'])
+    for arm, letter in ARMS.items():
+        label, instances, budget = RECIPES[arm]
+        train = latest_attempt(snapshot['tasks'], 'train_arm_' + letter)
+        acceptance = latest_attempt(snapshot['tasks'], 'accept_arm_' + letter)
+        evaluation = latest_attempt(snapshot['tasks'], 'eval_arm_' + letter)
+        phase = (train.get('platform') or {}).get('phase')
+        trained = qualified[arm]
+        steps = train.get('training_steps')
+        status = progress['arms'][arm]
+        eta = '未取到可靠耗时依据'
+        if trained:
+            completed.append([label + '训练', f'{budget:,} 步；存点与数据消费验收通过'])
+        if (not progress['stale'] and not failed(train) and phase == 'Running' and
+                steps and steps[1] == budget):
+            rate = speed_window(logs.get(letter), steps, now)
+            if rate:
+                windows[letter] = rate
+                hours = rate['remaining_compute_seconds'] / 3600
+                eta = (f"剩余计算约 {hours:.1f} 小时；最近20步 {rate['seconds_per_step']:.2f} 秒/步；"
+                       '不含后续保存、验收、排队与评测')
+            status += f'（{steps[0] / budget:.1%}）'
+        count = model_scores.get(arm, 0)
+        if count:
+            completed.append([label + '评测', f'{count} / 6 项已核验发布'])
+        evaluation_complete = (trained and accepted(evaluation, 'inference_complete') and
+                               (evaluation.get('platform') or {}).get('phase') == 'Succeeded' and
+                               not failed(evaluation))
+        if count < 6 or not evaluation_complete:
+            running.append([label, status, eta])
+        if count < 6:
+            prerequisite = '已验收模型的推理、评分与配对比较' if trained else '本组训练完成及存点、数据消费验收'
+            remaining.append([label + f'剩余 {6 - count} 项评分', prerequisite, '开跑后按实际进度更新'])
+    if not running:
+        running = [['无', '三组分数已核验发布', '—']]
+    if not remaining:
+        remaining = [['三组配方分析与交付核验', '完整18项分数与配对结果', '由主会话完成结论核查']]
+    return {'generated_at': now.astimezone(LOCAL).isoformat(),
+            'observed_at': progress['observed_at'], 'stale': progress['stale'],
+            'verified_finetuned_scores': score_count,
+            'completed': completed, 'running': running, 'remaining': remaining,
+            'rate_windows': windows,
+            'notes': [
+                '这是定时保存的观测快照；当前状态请看评测主页的最新观测时间。',
+                '时间估计只按本组最近20个连续训练步计算；窗口可能含存点开销，后续开销及排队时间未知。',
+                '训练步数、最终模型验收和评测分数分别记录；训练损失不代表评测增益。',
+                '本轮是单种子、不同训练量的数据配方比较；只和同配置的原模型基线比较。',
+            ]}
+
+
+def render(report, previous=None):
+    sections = [('已完成', ['任务', '结果'], report['completed']),
+                ('进行中', ['任务', '当前进度', '预计完成时间'], report['running']),
+                ('剩余', ['任务', '前置条件', '预计耗时'], report['remaining'])]
+    title = 'Qwen3.5-4B 试点小时进度'
+    intro = (f"观测时间：{report['observed_at']}；生成时间：{report['generated_at']}。"
+             f"微调评分已核验 {report['verified_finetuned_scores']} / 18 项。")
+    if report['stale']:
+        intro += ' 状态观测已过期，以下保留上次观测，不作当前运行判断。'
+    body = '<h1>' + title + '</h1><p>' + html.escape(intro) + '</p>'
+    body += '<p><a href="../benchmark.html#pilot-compare">返回评测主页</a>'
+    if previous:
+        body += ' · <a href="' + html.escape(previous, quote=True) + '">上一份小时快照</a>'
+    body += '</p>'
+    markdown = '# ' + title + '\n\n' + intro + '\n'
+    for name, headers, rows in sections:
+        body += '<h2>' + name + '</h2><div class="scroll"><table><tr>'
+        body += ''.join('<th>' + html.escape(x) + '</th>' for x in headers) + '</tr>'
+        markdown += '\n## ' + name + '\n\n| ' + ' | '.join(headers) + ' |\n'
+        markdown += '| ' + ' | '.join('---' for _ in headers) + ' |\n'
+        for row in rows:
+            body += '<tr>' + ''.join('<td>' + html.escape(str(x)) + '</td>' for x in row) + '</tr>'
+            markdown += '| ' + ' | '.join(str(x).replace('|', '\\|').replace('\n', ' ') for x in row) + ' |\n'
+        body += '</table></div>'
+    for note in report['notes']:
+        body += '<p>' + html.escape(note) + '</p>'
+        markdown += '\n' + note + '\n'
+    page = '''<!doctype html><html lang="zh-CN" data-theme="light"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>试点小时进度</title>
+<script>var t=localStorage.getItem('portal-theme-light-v1')||'light';document.documentElement.dataset.theme=t==='dark'?'dark':'light';</script>
+<style>:root,:root[data-theme="light"]{--bg:#f6f8fc;--fg:#172033;--panel:#fff;--line:#dce3ef;--link:#1d4ed8}
+:root[data-theme="dark"]{--bg:#111827;--fg:#e5e7eb;--panel:#1f2937;--line:#475569;--link:#93c5fd}
+body{background:var(--bg);color:var(--fg);font:16px/1.65 system-ui,sans-serif;margin:0 auto;padding:32px;max-width:1180px}
+a{color:var(--link)}h1{font-size:28px}h2{font-size:21px}.scroll{overflow:auto}table{border-collapse:collapse;width:100%;background:var(--panel)}
+th,td{border:1px solid var(--line);padding:12px;text-align:left;vertical-align:top}button{float:right;padding:8px;background:var(--panel);color:var(--fg);border:1px solid var(--line);border-radius:6px}
+</style></head><body><button type="button" onclick="var t=document.documentElement.dataset.theme==='light'?'dark':'light';document.documentElement.dataset.theme=t;localStorage.setItem('portal-theme-light-v1',t)">切换明暗</button>'''
+    return page + body + '</body></html>\n', markdown
+
+
+def atomic_write(path, text):
+    temporary = path.with_suffix(path.suffix + '.tmp')
+    temporary.write_text(text, encoding='utf-8')
+    temporary.replace(path)
+
+
+def publish(root, out, now=None):
+    now = now or dt.datetime.now(dt.timezone.utc)
+    if now.tzinfo is None:
+        raise ValueError('report time must include timezone')
+    out.mkdir(parents=True, exist_ok=True)
+    with (root / 'hourly_report.lock').open('a+') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        receipt = root / 'hourly_report.latest.json'
+        last = json.loads(receipt.read_text()) if receipt.exists() else None
+        if last:
+            age = (now - dt.datetime.fromisoformat(last['generated_at'])).total_seconds()
+            if age < 0:
+                raise ValueError('hourly report time moved backwards')
+            if age < 3600 and (out / last['file']).exists() and (out / 'latest.html').exists():
+                return {'status': 'not_due', 'next_after_seconds': math.ceil(3600 - age)}
+        source_paths = [root / 'pilot_watch.latest.json', root.parent / 'portal_src/pilot_qwen35.json']
+        raw = [p.read_bytes() for p in source_paths]
+        snapshot, pilot = (json.loads(x) for x in raw)
+        logs, acceptance_receipts, acceptance_hashes = {}, {}, {}
+        for letter in ARMS.values():
+            train = latest_attempt(snapshot['tasks'], 'train_arm_' + letter)
+            if train.get('run_dir'):
+                logs[letter] = read_log(Path(train['run_dir']) / 'train.rank0.log')
+            acceptance = latest_attempt(snapshot['tasks'], 'accept_arm_' + letter)
+            path = acceptance.get('completion_path')
+            if path and Path(path).is_file():
+                content = Path(path).read_bytes()
+                acceptance_receipts[letter] = json.loads(content)
+                acceptance_hashes[letter] = hashlib.sha256(content).hexdigest()
+        report = make_report(snapshot, pilot, logs, now, acceptance_receipts)
+        file = now.astimezone(LOCAL).strftime('%Y%m%dT%H%M%S') + '.html'
+        page, markdown = render(report, last['file'] if last else None)
+        # The publisher lock and equality check preserve previously written snapshots.
+        archive = out / file
+        if archive.exists() and archive.read_text() != page:
+            raise ValueError('hourly archive already exists with different content')
+        atomic_write(archive, page)
+        atomic_write(archive.with_suffix('.md'), markdown)
+        atomic_write(out / 'latest.html', page)
+        atomic_write(out / 'latest.md', markdown)
+        record = {**report, 'file': file, 'html_sha256': hashlib.sha256(page.encode()).hexdigest(),
+                  'source_sha256': {str(p): hashlib.sha256(b).hexdigest() for p, b in zip(source_paths, raw)},
+                  'acceptance_sha256': acceptance_hashes,
+                  'log_evidence': {k: {f: v[f] for f in ('mtime', 'tail_sha256', 'bytes_read') if f in v}
+                                   for k, v in logs.items()}}
+        atomic_write(receipt, json.dumps(record, ensure_ascii=False, indent=2))
+        return {'status': 'hourly_report_published', 'file': file, 'html_sha256': record['html_sha256']}
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--root', type=Path, required=True)
+    parser.add_argument('--out', type=Path, required=True)
+    args = parser.parse_args()
+    print(json.dumps(publish(args.root, args.out), ensure_ascii=False))
