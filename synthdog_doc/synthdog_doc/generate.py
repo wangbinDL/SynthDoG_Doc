@@ -225,6 +225,17 @@ def _worker(args):
     return res
 
 
+def _die_with_parent():
+    """Pool workers exit with the main process (a kill -9 of the main process left them rendering until their result
+    pipe broke, racing the restarted run for the same shards)."""
+    try:
+        import ctypes
+        import signal
+        ctypes.CDLL("libc.so.6", use_errno=True).prctl(1, signal.SIGKILL)   # PR_SET_PDEATHSIG
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--types", default=",".join(DOC_TYPES))
@@ -273,7 +284,8 @@ def main():
     if a.procs <= 1:
         it = map(target, args)
     else:
-        pool = mp.get_context("spawn").Pool(a.procs, maxtasksperchild=a.max_tasks if a.max_tasks > 0 else None)
+        pool = mp.get_context("spawn").Pool(a.procs, initializer=_die_with_parent,
+                                            maxtasksperchild=a.max_tasks if a.max_tasks > 0 else None)
         it = pool.imap_unordered(target, args)
     for res in it:
         for m in res:
