@@ -5,7 +5,7 @@ paper  -> journal name matching the discipline, publication year after the lates
           figure consistent with the text, table units.
 report -> coherent financial table (unit, currency, years, values consistent with the prose), price history,
           52-week range bracketing the current price, market cap consistent with shares x price, chart data.
-  python3 -m synthdog_doc.pack_enrich --kind paper --workers 12
+  python3 -m synthdog_doc.pack_enrich --kind paper --workers 12 [--content /data/synthdog-doc/content_v2]
 Writes <content>/<lang>/<kind>_x.jsonl (same _idx as the source pack).
 """
 import argparse
@@ -70,12 +70,15 @@ def job(kind, lang, pack, model, effort):
     tpl = PAPER_X if kind == "paper" else REPORT_X
     prompt = tpl.format(lname=L.name, countries=", ".join(L.countries),
                         pack=json.dumps(slim, ensure_ascii=False)[:24000])
-    text, meta = llm.call(model, prompt, max_tokens=12000, effort=effort, timeout=900)
+    text, meta = llm.call(model, prompt, max_tokens=12000, effort=effort, timeout=900, json_mode="sol" in model)
     obj = llm.extract_json(text)
     if isinstance(obj, list):
         obj = next((x for x in obj if isinstance(x, dict)), {})
     obj["_idx"] = pack["_idx"]
     obj["_lang"] = lang
+    obj["_usage"] = meta.get("usage")
+    if pack.get("_pid"):
+        obj["_pid"] = pack["_pid"]
     with _lock:
         with open(CONTENT / lang / f"{kind}_x.jsonl", "a", encoding="utf-8") as f:
             f.write(json.dumps(obj, ensure_ascii=False) + "\n")
@@ -83,22 +86,47 @@ def job(kind, lang, pack, model, effort):
 
 
 def main():
+    global CONTENT
     ap = argparse.ArgumentParser()
     ap.add_argument("--kind", choices=["paper", "report"], required=True)
     ap.add_argument("--langs", default=",".join(LANG_ORDER))
     ap.add_argument("--model", default="gpt-6.1-sol")
     ap.add_argument("--effort", default="low")
     ap.add_argument("--workers", type=int, default=12)
+    ap.add_argument("--content", default=str(CONTENT), help="content root")
+    ap.add_argument("--rps", type=float, default=0, help="request pacing (0 = none)")
+    ap.add_argument("--only", default=None, help="JSON {lang: [pack _pid]}: enrich only these packs (e.g. the planned ones)")
     a = ap.parse_args()
+    CONTENT = Path(a.content)
+    if a.rps:
+        llm.set_rate(a.model, a.rps)
     jobs = []
     for lang in a.langs.split(","):
         src = CONTENT / lang / f"{a.kind}.jsonl"
         if not src.exists():
             continue
         dst = CONTENT / lang / f"{a.kind}_x.jsonl"
-        done = {json.loads(x)["_idx"] for x in dst.read_text().splitlines()} if dst.exists() else set()
+        cur = {}
         for line in src.read_text(encoding="utf-8").splitlines():
-            p = json.loads(line)
+            try:
+                d = json.loads(line)
+                cur[d["_idx"]] = d.get("_pid")
+            except ValueError:
+                pass
+        done = set()
+        if dst.exists():
+            for line in dst.read_text().splitlines():
+                d = json.loads(line)
+                if not d.get("_pid") or d["_pid"] == cur.get(d["_idx"]):
+                    done.add(d["_idx"])          # (a record made for an earlier version of the pack is redone)
+        only = set(json.loads(Path(a.only).read_text()).get(lang, [])) if a.only else None
+        for line in src.read_text(encoding="utf-8").splitlines():
+            try:
+                p = json.loads(line)
+            except ValueError:
+                continue                     # partial last line of a file still being written
+            if only is not None and p.get("_pid") not in only:
+                continue
             if p["_idx"] not in done:
                 jobs.append((lang, p))
                 done.add(p["_idx"])

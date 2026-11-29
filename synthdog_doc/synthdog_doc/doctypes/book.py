@@ -1,4 +1,6 @@
 """Book pages: chapter openers and body pages (running heads, folios, footnotes, occasional figures)."""
+import random
+
 from .. import imagepool as A
 from .. import blocks as B
 from .. import corpus as C
@@ -18,23 +20,52 @@ VERTICAL_P = {"ja": 0.6, "zh-Hant": 0.35}
 class BookPage(Doc):
     def __init__(self, rng, lang, version=0):
         super().__init__("book", lang, rng, version)
-        roles, w = ["opener", "body", "section", "toc", "imprint", "twocol"], [0.16, 0.56, 0.16, 0.0, 0.0, 0.0]
-        if version >= 2:
-            w = [0.14, 0.5, 0.12, 0.1, 0.04, 0.1]
-        self.role = rng.choices(roles, weights=w)[0]
-        self.genre = rng.choice(["nonfiction", "nonfiction", "textbook", "literary"])
+        AL = C.ALLOC if C.streaming() else None
+        self.doc = None
+        if AL:
+            # no-reuse mode (stream.py): one real document (FinePDFs prose, never used by the legacy pages) over
+            # consecutive pages -- optional copyright page and contents page (the document's own headings), chapter
+            # opener, body pages
+            self.doc = C.pack_index(lang, AL["pack_kind"])[AL["pack_idx"]]
+            dr = random.Random(AL["doc_seed"])
+            nxt = (AL.get("items") or [{"kind": "p"}])[0]
+            if nxt["kind"] == "pg_imprint":
+                self.role = "imprint"
+            elif nxt["kind"] == "pg_toc":
+                self.role = "toc"
+            elif nxt["src"] == AL.get("first_body"):
+                self.role = "opener"
+            else:
+                self.role = "twocol" if dr.random() < 0.1 else "body"
+            self.genre = dr.choice(["nonfiction", "nonfiction", "textbook", "literary"])
+        else:
+            roles, w = ["opener", "body", "section", "toc", "imprint", "twocol"], [0.16, 0.56, 0.16, 0.0, 0.0, 0.0]
+            if version >= 2:
+                w = [0.14, 0.5, 0.12, 0.1, 0.04, 0.1]
+            self.role = rng.choices(roles, weights=w)[0]
+            self.genre = rng.choice(["nonfiction", "nonfiction", "textbook", "literary"])
         self.meta.update(page_role=self.role, genre=self.genre, layout="single_column")
 
     def build_toc(self, left, mt, cw, H, mb, body_px):
         """Table of contents with dot leaders and ascending page numbers."""
         r = self.rng
         cp = C.corpus(self.lang)
-        arts = [cp.wiki_article(r, 3000) for _ in range(r.randint(4, 7))]
         rows = []
         page = r.randint(1, 15)
         level2 = r.random() < 0.6
         lbl = C.L(self.lang, "Chapter", grp="book")
-        if self.version >= 3:
+        if self.doc is not None:
+            # the book's own chapters: headings of the document laid out on the following pages
+            heads = list(dict.fromkeys(sct["heading"] for sct in self.doc["sections"] if sct.get("heading")))
+            for ci, hd in enumerate(heads[:16], 1):
+                num = self.num(ci) if r.random() < 0.8 else ROMAN[(ci - 1) % 12]
+                rows.append((1, f"{num}.", hd, page))
+                page += r.randint(3, 18)
+            arts = []
+            self.meta["toc_subject"] = self.doc.get("title", "")
+        else:
+            arts = [cp.wiki_article(r, 3000) for _ in range(r.randint(4, 7))]
+        if self.version >= 3 and self.doc is None:
             # one book = one subject: chapters are the sections of a single long article (coherent TOC)
             for _ in range(30):
                 a = cp.wiki_article(r, 6000)
@@ -84,7 +115,8 @@ class BookPage(Doc):
             ed = (im.get("first_edition") or "{year}").replace("{year}", self.num(str(year)))
         else:
             ed = im["nth_edition"].replace("{n}", self.num(str(n_ed))).replace("{year}", self.num(str(year)))
-        lines = [(cp.wiki_article(r)["title"], "imp imp-t"), (C.person(self.lang, r), "imp")]
+        title = book_title_of(self.doc) if self.doc is not None else cp.wiki_article(r)["title"]
+        lines = [(title, "imp imp-t"), (C.person(self.lang, r), "imp")]
         if r.random() < 0.5:
             lines = lines[::-1]
         lines += [(f"© {self.num(str(year))} {pub}", "imp"),
@@ -108,12 +140,18 @@ class BookPage(Doc):
         r = self.rng
         W, H = self.W, self.H
         cp = C.corpus(self.lang)
-        # v7: non-fiction pages take real-document prose from the FinePDFs pool (wiki text read as "scraped lists")
-        use_pool = self.version >= 7 and getattr(cp, "pool", None) and r.random() < 0.5
-        art = cp.pool_article(r, 6000) if use_pool else cp.wiki_article(r, 6000)
-        if use_pool and not art.get("title"):
-            art = dict(art, title=cp.wiki_article(r)["title"])
-        self.meta["text_source"] = "finepdfs_pool" if use_pool else "wikipedia"
+        AL = C.ALLOC if C.streaming() else None
+        if AL:
+            art = dict(self.doc, title=book_title_of(self.doc))
+            self.meta["text_source"] = "finepdfs_stream"
+            dr = random.Random(AL["doc_seed"])
+        else:
+            # v7: non-fiction pages take real-document prose from the FinePDFs pool (wiki text read as "scraped lists")
+            use_pool = self.version >= 7 and getattr(cp, "pool", None) and r.random() < 0.5
+            art = cp.pool_article(r, 6000) if use_pool else cp.wiki_article(r, 6000)
+            if use_pool and not art.get("title"):
+                art = dict(art, title=cp.wiki_article(r)["title"])
+            self.meta["text_source"] = "finepdfs_pool" if use_pool else "wikipedia"
         body_pt = r.choice([10, 10.5, 11, 11.5, 12]) if self.genre != "textbook" else r.choice([10, 10.5, 11])
         lh = self.lh(r.uniform(1.25, 1.5))
         body_px = self.pt(body_pt)
@@ -133,6 +171,17 @@ class BookPage(Doc):
         chap_title = art["sections"][0]["heading"] or art["title"]
         folio = self.num(r.randint(9, 420))
         head_style = r.choice(["center", "outer", "none", "rule"])
+        if AL:
+            # one book: chapter number, folios and running-head style fixed for the document
+            chap_no = dr.randint(1, 14)
+            folio = self.num(dr.randint(9, 380) + AL.get("page_i", 0))
+            head_style = dr.choice(["center", "outer", "none", "rule"])
+            cur = current_heading(self.doc, AL["items"])
+            chap_title = cur or art["title"]
+            recto = (AL.get("page_i", 0) + dr.randint(0, 1)) % 2 == 1
+            left = (inner if recto else outer) if not self.rtl else (outer if recto else inner)
+            if not book_title:
+                head_style = "none"
         if role in ("toc", "imprint") and self.version >= 4:
             head_style = "none"      # contents / copyright pages carry no running head (it named another topic)
         if role != "opener" and head_style != "none":
@@ -148,12 +197,16 @@ class BookPage(Doc):
             zones.append(B.zone(left, H - mb + body_px * 1.0, cw, body_px * 1.8,
                                 B.span_text(folio, self.lang, "page_number", cls="pn"),
                                 style=f"text-align:{r.choice(['center', 'center', 'end' if recto else 'start'])}"))
-        if role in ("opener", "body", "section") and r.random() < VERTICAL_P.get(self.lang, 0.0):
+        vert = (random.Random(AL["doc_seed"] + "|v").random() if AL else r.random()) < VERTICAL_P.get(self.lang, 0.0)
+        if role in ("opener", "body", "section", "twocol" if AL else "-") and vert:
             return self.build_vertical(art, left, mt, cw, H, mb, body_px, lh, chap_no, chap_title, folio, recto)
         flow = []
         top_from = None
         if role in ("toc", "imprint"):
-            zones += (self.build_toc if role == "toc" else self.build_imprint)(left, mt, cw, H, mb, body_px)
+            zs = (self.build_toc if role == "toc" else self.build_imprint)(left, mt, cw, H, mb, body_px)
+            if AL:
+                zs[-1] = B.with_src(zs[-1], AL["items"][0]["src"])
+            zones += zs
             return self.spec("".join(zones), self.css(body_px, lh))
         if role == "opener":
             lbl = C.L(self.lang, "Chapter", grp="book")
@@ -165,6 +218,20 @@ class BookPage(Doc):
                 op.append(f'<div class="orn nogt">❧</div>')
             zones.append(B.zone(left, mt + sink * 0.4, cw, 0, "".join(op), zid="opener", auto_h=True, cls="openz"))
             top_from = "#opener"
+        if AL:
+            flow, footnotes = self.stream_flow(AL["items"], role == "opener")
+            if footnotes:
+                fn = "".join(B.with_src(B.para(f"{self.num(k + 1)} {t}", self.lang, cls="fn", cat="page_footnote",
+                                                split=False, extra=f'data-fnnote="{k + 1}"'), src)
+                             for k, (t, src) in enumerate(footnotes))
+                flow.insert(0, f'<div class="fnbox" data-place="bottom" data-col="0">{fn}</div>')
+            ncol = 2 if role == "twocol" else 1
+            zones.append(B.zone(left, mt, cw, H - mt - mb, "".join(flow), flow=True, cols=ncol, zorder=1,
+                                top_from=top_from, gap_top=body_px * 2.0, gap="0.28in",
+                                rule=("0.5px solid #666" if ncol == 2 and r.random() < 0.5 else None), balance=True))
+            if ncol == 2:
+                self.meta["layout"] = "double_column"
+            return self.spec("".join(zones), self.css(body_px, lh))
         paras = [p for s in art["sections"] for p in s["paras"]]
         heads = [s["heading"] for s in art["sections"] if s["heading"]]
         if role != "opener":
@@ -220,6 +287,37 @@ class BookPage(Doc):
         css = self.css(body_px, lh)
         return self.spec("".join(zones), css)
 
+    def stream_flow(self, items, opener):
+        """No-reuse mode: the document's unplaced items (headings, paragraphs; a paragraph marked as a note becomes
+        the footnote of the paragraph before it -- at most two per page, further ones are printed as text)."""
+        r, out, notes = self.rng, [], []
+        first = opener
+        dropcap = opener and self.typo["caps"] and r.random() < 0.5
+        secs = self.doc["sections"]
+        for k, it in enumerate(items):
+            kind, src = it["kind"], it["src"]
+            if kind.startswith("pg_"):
+                break
+            if kind == "tail":
+                out.append(B.tail_para(it))
+                first = False
+                continue
+            if kind == "h":
+                out.append(B.with_src(B.heading(secs[it["si"]]["heading"], self.lang, level=2, cls="bsh"), src))
+                first = True
+                continue
+            txt = secs[it["si"]]["paras"][it["pi"]]
+            if kind == "fn" and out and len(notes) < 2 and not out[-1].startswith("<h"):
+                notes.append((txt, src))
+                mark = f'<span class="w fnm" data-fn="{len(notes)}">{self.num(len(notes))}</span>'
+                i = out[-1].rfind("</")
+                out[-1] = out[-1][:i] + mark + out[-1][i:]
+                continue
+            cls = "bp" + (" first" if first else "") + (" dropcap" if dropcap else "")
+            out.append(B.with_src(B.para(txt, self.lang, cls=cls, hyph=self.hyph()), src))
+            first = dropcap = False
+        return out, notes
+
     def build_vertical(self, art, left, mt, cw, H, mb, body_px, lh, chap_no, chap_title, folio, recto):
         """Tategaki page (ja / zh-Hant books): one vertical text block, lines top-to-bottom stacked right to left;
         running head and folio stay horizontal in the margins."""
@@ -239,7 +337,18 @@ class BookPage(Doc):
             flow.append(B.span_text(f"{lbl} {self.num(chap_no)}", self.lang, "title", cls="vchapno",
                                     extra='data-sub="1"'))
             flow.append(B.heading(chap_title, self.lang, level=1, cls="vchapt", kwn=False))
-        paras = [q for sec in art["sections"] for q in sec["paras"]]
+        AL = C.ALLOC if C.streaming() else None
+        if AL:
+            for it in AL["items"][:60]:
+                if it["kind"] == "tail":
+                    flow.append(B.tail_para(it).replace('class="', 'class="vp ', 1))
+                elif it["kind"] == "h":
+                    flow.append(B.with_src(B.heading(art["sections"][it["si"]]["heading"], self.lang, level=2,
+                                                     cls="vsh"), it["src"]))
+                elif it["kind"] in ("p", "fn"):
+                    flow.append(B.with_src(B.para(art["sections"][it["si"]]["paras"][it["pi"]], self.lang, cls="vp"),
+                                           it["src"]))
+        paras = [q for sec in art["sections"] for q in sec["paras"]] if not AL else []
         heads = [sec["heading"] for sec in art["sections"] if sec["heading"]]
         if self.role != "opener":
             paras = paras[r.randint(0, max(0, len(paras) // 3)):]
@@ -307,6 +416,48 @@ class BookPage(Doc):
 .imp-s{{font-size:{body_px * 0.74:.1f}px;line-height:{self.lh(1.3)};margin:0.5em 0;}}
 .fig{{margin:0.6em 0;}} .cap{{font-size:{body_px * 0.88:.1f}px;text-align:center;margin-top:0.3em;}}
 """
+
+
+def book_title_of(doc):
+    return (doc.get("title") or next((sct["heading"] for sct in doc.get("sections") or [] if sct.get("heading")), "")
+            or "").strip()
+
+
+def current_heading(doc, items):
+    """Chapter title for the running head: the last heading before the page's first item."""
+    first = next((it for it in items if not it["kind"].startswith("pg_")), None)
+    if first is None:
+        return ""
+    si = first.get("si")
+    if si is None:                                  # a tail: its source item's section
+        si = first.get("si_of")
+    for k in range(si if si is not None else -1, -1, -1):
+        if doc["sections"][k].get("heading"):
+            return doc["sections"][k]["heading"]
+    return ""
+
+
+def stream_items(rng, lang, version, doc_type):
+    """Ordered items of one book document: optional copyright and contents pages, then headings and paragraphs. About
+    one paragraph in seven of 60-260 characters that follows another paragraph is set as that paragraph's footnote."""
+    AL = C.ALLOC
+    doc = C.pack_index(lang, AL["pack_kind"])[AL["pack_idx"]]
+    items = []
+    if AL.get("imprint"):
+        items.append({"kind": "pg_imprint"})
+    heads = {sct["heading"] for sct in doc["sections"] if sct.get("heading")}
+    if AL.get("toc") and len(heads) >= 5:
+        items.append({"kind": "pg_toc"})
+    prev_p = False
+    for si, sct in enumerate(doc["sections"]):
+        if sct.get("heading") and (si > 0 or not AL.get("toc")):
+            items.append({"kind": "h", "si": si})
+            prev_p = False
+        for pi, ptxt in enumerate(sct["paras"]):
+            fn = prev_p and 60 <= len(ptxt) <= 260 and rng.random() < 0.15
+            items.append({"kind": "fn" if fn else "p", "si": si, "pi": pi})
+            prev_p = not fn
+    return items
 
 
 def make(rng, lang, version=0):

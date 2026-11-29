@@ -1,4 +1,6 @@
 """Research report pages (equity / industry research): broker header, rating sidebar, highlights, charts, financials."""
+import random
+
 from .. import blocks as B
 from .. import corpus as C
 from ..charts import Chart, random_series
@@ -12,14 +14,29 @@ BRAND = ["#003a70", "#9b1b30", "#00594f", "#1d3c78", "#7a1f5c", "#d2691e", "#004
 class ReportPage(Doc):
     def __init__(self, rng, lang, version=0):
         super().__init__("report", lang, rng, version)
-        pool = C.packs(lang, "report")
-        rich = [p for p in pool if p.get("_x")]
-        self.pk = rng.choice(rich or pool) if pool else {}
+        AL = C.ALLOC if C.streaming() else None
+        if AL:
+            # no-reuse mode: one pack = one report over consecutive pages (stream.py): cover, text pages (the first
+            # one opens with the financial tables), then chart gallery / valuation / disclosures pages
+            self.pk = C.pack_index(lang, AL["pack_kind"])[AL["pack_idx"]]
+        else:
+            pool = C.packs(lang, "report")
+            rich = [p for p in pool if p.get("_x")]
+            self.pk = rng.choice(rich or pool) if pool else {}
         self.x = self.pk.get("_x") or {}
-        roles, w = ["cover", "body", "financials", "disclaimer"], [0.35, 0.35, 0.18, 0.12]
-        if version >= 3:
-            roles, w = roles + ["charts", "valuation"], [0.27, 0.27, 0.13, 0.11, 0.11, 0.11]
-        self.role = rng.choices(roles, weights=w)[0]
+        if AL:
+            nxt = (AL.get("items") or [None])[0]
+            if AL.get("page_i", 0) == 0:
+                self.role = "cover"
+            elif nxt is not None and nxt["kind"].startswith("pg_"):
+                self.role = {"pg_charts": "charts", "pg_valuation": "valuation", "pg_disc": "disclaimer"}[nxt["kind"]]
+            else:
+                self.role = "financials" if AL.get("page_i") == 1 else "body"
+        else:
+            roles, w = ["cover", "body", "financials", "disclaimer"], [0.35, 0.35, 0.18, 0.12]
+            if version >= 3:
+                roles, w = roles + ["charts", "valuation"], [0.27, 0.27, 0.13, 0.11, 0.11, 0.11]
+            self.role = rng.choices(roles, weights=w)[0]
         self.meta.update(page_role=self.role, layout="single_column" if self.role != "cover" else "1andmore_column")
 
     def chart(self, w, h, title, kind=None, spec=None):
@@ -109,8 +126,10 @@ class ReportPage(Doc):
         zones.append(B.zone(m, m * 0.55, cw, body_px * 3.4, hdr))
         top = m * 0.55 + body_px * 4.0
         # footer
+        AL = C.ALLOC if C.streaming() else None
+        pno = (random.Random(AL["doc_seed"]).randint(1, 2) + AL.get("page_i", 0)) if AL else r.randint(2, 24)
         foot = [B.span_text(C.L(self.lang, "Please read the disclaimer", grp="report"), self.lang, "footer", cls="rfoot"),
-                B.span_text(self.num(r.randint(2, 24)), self.lang, "page_number", cls="rpn")]
+                B.span_text(self.num(pno), self.lang, "page_number", cls="rpn")]
         zones.append(B.zone(m, H - m * 0.8, cw, body_px * 2, f'<div class="rfrow">{"".join(foot)}</div>'))
         if self.role == "cover":
             side_w = cw * r.uniform(0.28, 0.34)
@@ -123,14 +142,17 @@ class ReportPage(Doc):
                      B.heading(pk.get("title", ""), self.lang, level=1, cls="rtitle", kwn=False, fit_lines="3",
                                style=f"color:{brand}")]
             zones.append(B.zone(mx, top, main_w, 0, "".join(title), zid="rtit", auto_h=True))
-            flow = [B.heading(C.L(self.lang, "Investment highlights", grp="report"), self.lang, level=2, cls="rsh",
-                              style=f"color:{brand}")]
-            for hl in pk.get("highlights") or []:
-                flow.append(f'<div class="rbul">' + B.para("■ " + hl, self.lang, cls="rbp", split=True) + "</div>")
-            for sec in (pk.get("sections") or [])[:2]:
-                flow.append(B.heading(sec.get("heading", ""), self.lang, level=2, cls="rsh", style=f"color:{brand}"))
-                for p in sec.get("paragraphs") or []:
-                    flow.append(B.para(p, self.lang, cls="rp", hyph=self.hyph()))
+            if AL:
+                flow = self.stream_flow(AL["items"], brand, broker, cw)
+            else:
+                flow = [B.heading(C.L(self.lang, "Investment highlights", grp="report"), self.lang, level=2, cls="rsh",
+                                  style=f"color:{brand}")]
+                for hl in pk.get("highlights") or []:
+                    flow.append(f'<div class="rbul">' + B.para("■ " + hl, self.lang, cls="rbp", split=True) + "</div>")
+                for sec in (pk.get("sections") or [])[:2]:
+                    flow.append(B.heading(sec.get("heading", ""), self.lang, level=2, cls="rsh", style=f"color:{brand}"))
+                    for p in sec.get("paragraphs") or []:
+                        flow.append(B.para(p, self.lang, cls="rp", hyph=self.hyph()))
             zones.append(B.zone(mx, top, main_w, H - top - m * 1.3, "".join(flow), flow=True, cols=1, zorder=1,
                                 top_from="#rtit", gap_top=body_px))
             # sidebar: rating box + company data table + chart
@@ -169,25 +191,33 @@ class ReportPage(Doc):
             zones.append(B.zone(sx, top, side_w, H - top - m * 1.3,
                                 f'<div class="side">{box}{tbl}{chart}{src}<div class="anbox">{an}</div></div>'))
         elif self.role == "disclaimer" and self.version >= 3 and C.packs(self.lang, "disclosures"):
-            zones.append(self.disclosures(m, top, cw, H - top - m * 1.3, brand, broker))
+            zones.append(B.with_src(self.disclosures(m, top, cw, H - top - m * 1.3, brand, broker), self._pg_src()))
             self.meta["layout"] = "double_column"
         elif self.role == "charts":
-            zones.append(self.chart_page(m, top, cw, H - top - m * 1.3, brand, broker))
+            zones.append(B.with_src(self.chart_page(m, top, cw, H - top - m * 1.3, brand, broker), self._pg_src()))
             self.meta["layout"] = "1andmore_column"
         elif self.role == "valuation":
-            zones.append(self.valuation_page(m, top, cw, H - top - m * 1.3, brand, broker))
+            zones.append(B.with_src(self.valuation_page(m, top, cw, H - top - m * 1.3, brand, broker), self._pg_src()))
         elif self.role == "disclaimer":
             flow = [B.heading(C.L(self.lang, "Disclaimer", grp="report"), self.lang, level=2, cls="rsh", style=f"color:{brand}")]
             disc = pk.get("disclaimer") or ""
             cp = C.corpus(self.lang)
             # disclaimer pages repeat the house disclaimer blocks of several reports (same broker style)
-            discs = [p.get("disclaimer") for p in C.packs(self.lang, "report") if p.get("disclaimer")]
+            discs = [p.get("disclaimer") for p in C.packs(self.lang, "report") if p.get("disclaimer")] if not AL else []
             r.shuffle(discs)
             for d in list(dict.fromkeys([disc] + discs))[:8]:
                 flow.append(B.para(d, self.lang, cls="rp small", hyph=self.hyph()))
             zones.append(B.zone(m, top, cw, H - top - m * 1.3, "".join(flow), flow=True, cols=r.choice([1, 2]), balance=True,
                                 gap="0.25in", zorder=1))
             self.meta["layout"] = "double_column"
+        elif AL:
+            flow = self.stream_flow(AL["items"], brand, broker, cw)
+            if self.role == "financials":
+                head, rows = self.fin_table()
+                flow.insert(0, B.table(head, rows, self.lang, caption=C.L(self.lang, "Financial summary", grp="report"),
+                                       cls="rfin", capcls="rcap", note=f"{C.L(self.lang, 'Source', grp='report')}: {broker}"))
+            zones.append(B.zone(m, top, cw, H - top - m * 1.3, "".join(flow), flow=True,
+                                cols=2 if r.random() < 0.3 else 1, gap="0.25in", zorder=1))
         else:
             flow = []
             secs = pk.get("sections") or []
@@ -224,6 +254,52 @@ class ReportPage(Doc):
             zones.append(B.zone(m, top, cw, H - top - m * 1.3, "".join(flow), flow=True,
                                 cols=2 if r.random() < 0.3 else 1, gap="0.25in", zorder=1, balance=True))
         return self.spec("".join(zones), self.css(body_px, brand))
+
+    def _pg_src(self):
+        AL = C.ALLOC if C.streaming() else None
+        if not AL:
+            return None
+        return next((it["src"] for it in AL["items"] if it["kind"].startswith("pg_")), None)
+
+    def stream_flow(self, items, brand, broker, cw):
+        """No-reuse mode: the report's unplaced text items in order (up to the first whole-page item)."""
+        pk, out = self.pk, []
+        secs = pk.get("sections") or []
+        for it in items:
+            k, src = it["kind"], it["src"]
+            if k.startswith("pg_"):
+                break
+            if k == "tail":
+                out.append(B.tail_para(it))
+                continue
+            if k == "hlh":
+                h = B.heading(C.L(self.lang, "Investment highlights", grp="report"), self.lang, level=2, cls="rsh",
+                              style=f"color:{brand}")
+            elif k == "hl":
+                h = f'<div class="rbul">' + B.para("■ " + pk["highlights"][it["i"]], self.lang, cls="rbp", split=True) \
+                    + "</div>"
+            elif k == "sh":
+                h = B.heading(secs[it["si"]].get("heading", ""), self.lang, level=2, cls="rsh", style=f"color:{brand}")
+            elif k == "p":
+                h = B.para(secs[it["si"]]["paragraphs"][it["pi"]], self.lang, cls="rp", hyph=self.hyph())
+            elif k == "chart":
+                charts = self.x.get("charts") or []
+                spec = charts[it["ci"]] if it.get("ci") is not None and it["ci"] < len(charts) else None
+                ct = pk.get("chart_titles") or [pk.get("company", "")]
+                k_ex = it.get("k", it.get("ci") or 0)
+                if not spec and k_ex >= len(ct):
+                    continue                      # every exhibit title is already printed: no repeated caption
+                title = (spec or {}).get("title") or ct[k_ex % len(ct)]
+                h = (B.figure(self.chart(cw * 0.48, cw * 0.28, "", None, spec=spec),
+                              f"{C.L(self.lang, 'Figure', 'Fig.', grp='paper')} {self.num(it['num'])}: {title}",
+                              self.lang, cap_first=True, cls="rchart", capcls="rcap") +
+                     B.span_text(f"{C.L(self.lang, 'Source', grp='report')}: {broker}", self.lang, "figure_footnote",
+                                 cls="rsrc"))
+                h = f"<div>{h}</div>"
+            else:
+                continue
+            out.append(B.with_src(h, src))
+        return out
 
     # ------------------------------------------------------------------ v3 page types
     def disclosures(self, x, y, w, h, brand, broker):
@@ -265,6 +341,10 @@ class ReportPage(Doc):
         r, pk = self.rng, self.pk
         specs = list(self.x.get("charts") or [])
         ph = self.x.get("price_history") or {}
+        AL = C.ALLOC if C.streaming() else None
+        if AL:
+            first = next((it for it in AL["items"] if it["kind"] == "pg_charts"), {}).get("from", 0)
+            specs, ph = specs[first:], {}
         if ph.get("values"):
             specs.insert(0, {"title": C.L(self.lang, "Price performance", grp="report"), "kind": "line",
                              "categories": ph.get("labels", [])[:12],
@@ -272,12 +352,13 @@ class ReportPage(Doc):
         n = 6 if (h > w * 1.35 and r.random() < 0.4) else 4
         cw2 = (w - 0.3 * IN) / 2
         chh = min(cw2 * 0.62, (h - 1.2 * IN) / (n // 2) - 0.75 * IN)
-        k0 = r.randint(1, 12)
+        k0 = next((it for it in AL["items"] if it["kind"] == "pg_charts"), {}).get("num", 1) if AL else r.randint(1, 12)
         cells = []
-        titles = list(pk.get("chart_titles") or [])
+        titles = list(pk.get("chart_titles") or []) if not AL else []
         for i in range(n):
             spec = specs[i] if i < len(specs) else None
-            title = (spec or {}).get("title") or (titles[i % len(titles)] if titles else f"{i + 1}")
+            title = (spec or {}).get("title") or (titles[i % len(titles)] if titles else
+                                                   (pk.get("company", "") if AL else f"{i + 1}"))
             fig = B.figure(self.chart(cw2, chh, "", None, spec=spec),
                            f"{C.L(self.lang, 'Figure', 'Fig.', grp='paper')} {self.num(k0 + i)}: {title}", self.lang,
                            cap_first=True, cls="rchart", capcls="rcap", shrink=False)
@@ -285,7 +366,7 @@ class ReportPage(Doc):
                               cls="rsrc")
             cells.append(f'<div class="gcell">{fig}{src}</div>')
         intro = ""
-        secs = pk.get("sections") or []
+        secs = pk.get("sections") or [] if not C.streaming() else []
         if secs and secs[0].get("paragraphs"):
             intro = B.para(secs[0]["paragraphs"][0], self.lang, cls="rp", hyph=self.hyph())
         head = B.heading(C.L(self.lang, "Key charts", "Charts", grp="report"), self.lang, level=2, cls="rsh",
@@ -315,7 +396,7 @@ class ReportPage(Doc):
         rows.append([C.L(self.lang, "Median", grp="report"), "", self.fnum(med, 1), "", "", "", ""])
         flow = [B.heading(C.L(self.lang, "Valuation", grp="report"), self.lang, level=2, cls="rsh",
                           style=f"color:{brand}")]
-        secs = pk.get("sections") or []
+        secs = (pk.get("sections") or []) if not C.streaming() else []
         if len(secs) > 1:
             for p in (secs[-1].get("paragraphs") or [])[:2]:
                 flow.append(B.para(p, self.lang, cls="rp", hyph=self.hyph()))
@@ -378,6 +459,34 @@ table.vsum{{width:60%;margin-top:0.6em;}}
 .tnote{{font-size:{body_px * 0.75:.1f}px;color:#777;}}
 .rfrow{{display:flex;justify-content:space-between;border-top:0.8px solid #999;padding-top:2px;font-size:{body_px * 0.8:.1f}px;color:#666;}}
 """
+
+
+def stream_items(rng, lang, version, doc_type):
+    """Ordered items of one report: highlights, sections (heading, paragraphs, an exhibit after some sections), then the
+    whole-page items: chart gallery and valuation pages (each about half of the reports) and the disclosures page."""
+    pk = C.pack_index(lang, C.ALLOC["pack_kind"])[C.ALLOC["pack_idx"]]
+    items = []
+    if pk.get("highlights"):
+        items.append({"kind": "hlh"})
+        items += [{"kind": "hl", "i": i} for i in range(len(pk["highlights"]))]
+    n_charts = len((pk.get("_x") or {}).get("charts") or [])
+    fig = rng.randint(1, 4)
+    ci = 0
+    for si, sec in enumerate(pk.get("sections") or []):
+        items.append({"kind": "sh", "si": si})
+        items += [{"kind": "p", "si": si, "pi": pi} for pi in range(len(sec.get("paragraphs") or []))]
+        if rng.random() < 0.5:
+            items.append({"kind": "chart", "ci": ci if ci < n_charts else None, "num": fig, "k": ci})
+            fig += 1
+            ci += 1
+    if version >= 3:
+        if rng.random() < 0.5:
+            items.append({"kind": "pg_charts", "from": ci, "num": fig})
+        if rng.random() < 0.5:
+            items.append({"kind": "pg_valuation"})
+    if rng.random() < 0.35:
+        items.append({"kind": "pg_disc"})
+    return items
 
 
 def make(rng, lang, version=0):

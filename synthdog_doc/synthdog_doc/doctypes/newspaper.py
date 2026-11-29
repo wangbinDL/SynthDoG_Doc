@@ -115,6 +115,9 @@ class NewspaperPage(Doc):
         cs = list(self.L.countries[:3]) or [""]
         self.country = rng.choices(cs, weights=[0.7, 0.2, 0.1][:len(cs)])[0]
         self.ad_brands = set()
+        # no-reuse mode (stream.py): stories come from the chunk's partition of the news pool; every block of a story
+        # carries data-src="n:<idx>", a story is retired once any block of it is printed, the rest are released
+        self.spool = C.ALLOC["pool"] if C.streaming() else None
         self.lead = self.next_story(longest_of=10)   # fixes the page date / year
         self.meta.update(page_role="front" if self.front else "inside")
 
@@ -157,9 +160,9 @@ class NewspaperPage(Doc):
                f'{B.span_text(price, self.lang, "header", cls="mh-price")}</div>')
         teasers = ""
         if r.random() < 0.6:
-            heads = [self.next_story().get("headline", "") for _ in range(3)]
-            items = "".join(f'<div class="teaser">{B.span_text(h, self.lang, "text_block", cls="teaser-t")}</div>'
-                            for h in heads)
+            sts = [self.next_story() for _ in range(3)]
+            items = "".join(B.with_src(f'<div class="teaser">{B.span_text(t.get("headline", ""), self.lang, "text_block", cls="teaser-t")}</div>',
+                                       self.src(t)) for t in sts if t.get("headline"))
             teasers = f'<div class="teasers">{items}</div>'
         html = f'<div class="mh">{top_line}{nm}{bar}{teasers}</div>'
         return B.zone(x, y, w, 0, html, zid="mast", auto_h=True, zorder=-5)
@@ -186,6 +189,14 @@ class NewspaperPage(Doc):
         min_chars: prefer a story long enough to fill its module (editors cut stories to fit, they never leave
         three empty columns); longest_of: take the longest of n random candidates.
         """
+        if self.spool is not None:
+            av = self.spool.available()
+            if not av:
+                return {"headline": "", "body": [], "deck": "", "caption": "", "section": "", "kicker": "",
+                        "photo_topic": None, "brief": "", "_idx": None}
+            st = self._next_story_v5(av, min_chars, longest_of)
+            self.spool.reserve(st["_idx"])
+            return st
         pool = C.packs(self.lang, "news")
         if pool and self.version >= 5:
             return self._next_story_v5(pool, min_chars, longest_of)
@@ -227,6 +238,9 @@ class NewspaperPage(Doc):
         a = C.corpus(self.lang).news_article(self.rng)
         return {"headline": a["title"], "body": a["paras"], "deck": "", "caption": "", "section": "",
                 "kicker": "", "photo_topic": None, "brief": a["paras"][0][:200]}
+
+    def src(self, st):
+        return f"n:{st['_idx']}" if self.spool is not None and st.get("_idx") is not None else None
 
     def _next_story_v5(self, pool, min_chars, longest_of):
         unused = [p for p in pool if id(p) not in self.used]
@@ -302,6 +316,9 @@ class NewspaperPage(Doc):
         head_est = self.pt(30 if rank == 0 else 20) * 2.4 + body_px * 1.3 * (3 if rank == 0 else 1.5)
         cap = self.capacity(w, max(h - head_est, h * 0.4), span)
         st = self.lead if rank == 0 else self.next_story(min_chars=cap * r.uniform(0.7, 0.95))
+        if not st.get("headline") and self.spool is not None:
+            return []                                  # partition exhausted: the module stays empty
+        src = self.src(st)
         paras = list(st.get("body") or [])
         fill_ratio = story_len(st) / max(cap, 1.0)   # < 1: the story alone would underfill the module
         # Editors size modules to stories: a story far too short for its module keeps only the part it can fill
@@ -382,6 +399,7 @@ class NewspaperPage(Doc):
                 parts.append(f'<div class="photowrap" data-opt="2">{img}{capdiv}</div>')
         boxed = r.random() < s["boxed_p"]
         cls = "art" + (" boxed" if boxed else "") + (" toprule" if s["hrules"] else "")
+        parts = [B.with_src(pt, src) for pt in parts]
         zones = [B.zone(x, y, w, 0, "".join(parts), cls=cls + " ahead", zid=hid, auto_h=True, zorder=zorder,
                         top_from="#mast" if first_row else None, gap_top=body_px * 0.8)
                  .replace('class="zone', f'data-maxh="{maxh:.0f}" class="zone', 1)]
@@ -399,23 +417,27 @@ class NewspaperPage(Doc):
                        f'background-image:url(\'file://{esc(ph["path"])}\')"></div>')
                 capdiv = (f'<div class="pcap" data-cat="figure_caption" data-bid="{B.bid("c")}" data-group="{g}">'
                           f'{words_html(ph.get("caption") or "", self.lang)}</div>') if ph.get("caption") else ""
-                flow.append(f'<div class="photowrap" data-place="top" data-col="{r.randint(0, span - 1)}">'
-                            f'{img}{capdiv}</div>')
+                flow.append(B.with_src(f'<div class="photowrap" data-place="top" data-col="{r.randint(0, span - 1)}">'
+                                       f'{img}{capdiv}</div>', src))
         pq = st.get("pull_quote")
         for i, ptxt in enumerate(paras):
             if i == 2 and pq and span >= 2 and r.random() < 0.35:
-                flow.append(f'<div class="npq">' + B.span_text(self.L.quotes[0] + pq + self.L.quotes[1], self.lang,
-                                                              "text_block", cls="npqt") + "</div>")
+                flow.append(B.with_src(f'<div class="npq">' + B.span_text(self.L.quotes[0] + pq + self.L.quotes[1],
+                                                                         self.lang, "text_block", cls="npqt") + "</div>",
+                                       src))
             cls = "np" + (" first" if first else "") + (" dropcap" if first and s["dropcap"] and lead else "")
-            flow.append(B.para(ptxt, self.lang, cls=cls, hyph=self.hyph()))
+            flow.append(B.with_src(B.para(ptxt, self.lang, cls=cls, hyph=self.hyph()), src))
             first = False
         # filler briefs: placed by the engine only into space the story leaves free (never cause overflow)
         for _ in range(3 if fill_ratio < 1.2 else 1):
             fs = self.next_story()
+            if not fs.get("headline"):
+                break
+            fsrc = self.src(fs)
             hd = B.heading(fs.get("headline", "")[:100], self.lang, level=4, cls="bh fill-h")
-            flow.append(hd.replace(" data-cat=", ' data-filler="1" data-cat=', 1))
-            flow.append(B.para(fs.get("brief") or (fs.get("body") or [""])[0][:300], self.lang, cls="np first",
-                               split=False, hyph=self.hyph(), extra='data-filler="1"'))
+            flow.append(B.with_src(hd.replace(" data-cat=", ' data-filler="1" data-cat=', 1), fsrc))
+            flow.append(B.with_src(B.para(fs.get("brief") or (fs.get("body") or [""])[0][:300], self.lang,
+                                          cls="np first", split=False, hyph=self.hyph(), extra='data-filler="1"'), fsrc))
         gap = s["gutter"]
         bz = B.zone(x, y, w, h, "".join(flow), flow=True, cols=span, gap=f"{gap:.1f}px",
                     rule=("0.6px solid #777" if s["rules"] else None), zorder=zorder + 0.5,
@@ -472,9 +494,12 @@ class NewspaperPage(Doc):
         items = []
         for _ in range(9):
             st = self.next_story()
-            items.append(B.heading(st.get("headline", "")[:90], self.lang, level=4, cls="bh"))
-            items.append(B.para(st.get("brief") or (st.get("body") or [""])[0], self.lang, cls="np first",
-                                hyph=self.hyph()))
+            if not st.get("headline"):
+                break
+            src = self.src(st)
+            items.append(B.with_src(B.heading(st.get("headline", "")[:90], self.lang, level=4, cls="bh"), src))
+            items.append(B.with_src(B.para(st.get("brief") or (st.get("body") or [""])[0], self.lang, cls="np first",
+                                           hyph=self.hyph()), src))
         hid = f"bh{zorder}"
         z1 = B.zone(x, y, w, 0, B.heading(self.upper(title), self.lang, level=3, cls="brief-title", kwn=False),
                     zid=hid, auto_h=True, zorder=zorder, cls="art toprule",
