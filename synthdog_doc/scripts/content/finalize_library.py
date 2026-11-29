@@ -370,8 +370,9 @@ def lang_job(args):
         if kind == "exam" and pending:                 # repair pass: new questions for the removed ones, in parallel,
             from concurrent.futures import ThreadPoolExecutor as _TP   # noqa: PLC0415
             from synthdog_doc import llm   # noqa: PLC0415
-            llm.set_pool_cap("sol", 2)                 # then checked in index order like any other unit
-            with _TP(8) as tp:
+            import os as _os   # noqa: PLC0415   (2M canary: 8 threads / language made the repair ~half of finalize)
+            llm.set_pool_cap("sol", int(_os.environ.get("REPAIR_CAP", 6)))   # then checked in index order like any
+            with _TP(int(_os.environ.get("REPAIR_THREADS", 24))) as tp:       # other unit
                 answers = list(tp.map(lambda x: _repair(lang, x[0], x[2]), pending))
             for (r, slots, removed, n0), new in zip(pending, answers):
                 n_rep = 0
