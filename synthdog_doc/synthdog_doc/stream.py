@@ -124,6 +124,11 @@ async def run_chunk(R, chunk, version, finalize, sink, do_degrade=True, out_dir=
     return results
 
 
+def _needs_stories(unit):
+    """Stand-alone pages filled from the chunk's story pool: newspaper pages (np..) and magazine news briefs (br..)."""
+    return unit.get("type") != "doc" and str(unit.get("doc_id", "")).startswith(("np", "br"))
+
+
 def _page_name(chunk, unit, i, version):
     """<type>__<lang>__v<version>__<chunk>-<doc>[_p<page>]: document ids restart in every chunk, so the chunk part
     (the plan tag's last field, e.g. c01) keeps names unique within a plan; still four "__" fields."""
@@ -211,6 +216,10 @@ async def _run_page(R, chunk, unit, version, finalize, sink, do_degrade, out_dir
             return m
         except Exception as e:  # noqa: BLE001
             pool.settle(set())
+            if type(e).__name__ == "EmptyPage" and _needs_stories(unit) and len(pool.available()) < 3:
+                # the chunk's stories are used up and this page drew no filler either: skip it (later pages may still
+                # fill with tables / ads), it is not a render error (zh-Hans newspapers in the rehearsal)
+                return {"name": name, "doc_end": "out_of_stories", "left": len(pool.available())}
             err = f"{type(e).__name__}: {e}"
             import traceback
             tb = traceback.format_exc(limit=-8)
