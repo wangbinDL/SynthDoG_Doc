@@ -437,12 +437,26 @@ def pilot_stage_comparison_table(pilot):
                     not math.isclose(two['overall'] - one['overall'], paired['overall_delta'], abs_tol=1e-9)):
                 raise ValueError('paired stage change does not match the published scores')
             cell = f'{paired["overall_delta"]:+.2f}'
+            if one.get('healthy') is False or two.get('healthy') is False:
+                cell += ' †'
             interval = paired.get('ci95')
             if interval is not None:
                 if (len(interval) != 2 or not all(math.isfinite(v) for v in interval) or
                         interval[0] > interval[1]):
                     raise ValueError('invalid paired interval')
                 cell += f'<br><span class="note">[{interval[0]:+.2f}, {interval[1]:+.2f}]</span>'
+            normal_pages = paired.get('normal_pages')
+            normal_delta = paired.get('normal_delta')
+            if normal_pages is not None:
+                if type(normal_pages) is not int or not 0 <= normal_pages <= one['pages']:
+                    raise ValueError('invalid normal-page population')
+                if normal_delta is not None and (
+                        type(normal_delta) not in (int, float) or not math.isfinite(normal_delta) or
+                        not -100 <= normal_delta <= 100 or normal_pages == 0):
+                    raise ValueError('invalid normal-page score change')
+                normal_score = f'{normal_delta:+.2f}' if normal_delta is not None else '分项不足，未计算'
+                cell += (f'<br><span class="note">共同正常非空 {normal_pages:,} 页：'
+                         f'{normal_score}</span>')
             cells.append(cell)
             available = True
         if available:
@@ -455,7 +469,11 @@ def pilot_stage_comparison_table(pilot):
             '<p class="note">分差 = 二阶段 − 一阶段，正值表示二阶段分数更高。'
             '方括号为 95% 配对重抽样区间；它只衡量这批评测样本的波动，'
             '不包含训练随机种子或重复推理的波动。真实文档按 PDF 成组抽样；'
-            '合成集按页抽样，区间未覆盖共享模板和内容池造成的相关性。</p>')
+            '合成集按页抽样，区间未覆盖共享模板和内容池造成的相关性。'
+            '“共同正常非空”只统计两种预测均正常结束且非空的页面，另算该子集内分差；'
+            '它用于观察截断、空输出以外的差异，不是全量差距的因果解释。'
+            '正常结束不代表识别正确；子集缺少公式或表格等分项时不填综合分。'
+            '† 表示参与比较的评分有匹配回退或降级，完整页数仍保留；通过数值核验不等于没有评分回退。</p>')
 
 
 def three_dataset_table(synth, real):
@@ -530,7 +548,7 @@ def build_benchmark(portal):
     real = json.loads(realp.read_text())["models"] if realp.exists() else None
     M = rep["models"]
     names = [n for n in M if n != "gt-oracle"] + (["gt-oracle"] if "gt-oracle" in M else [])
-    best = max((M[n]["overall"] for n in names if n != "gt-oracle"))
+    best = max(M[n]["overall"] for n in names if n != "gt-oracle")
     best_name = next(M[n]["display"] for n in names if M[n]["overall"] == best)
     rows = []
     for n in names:
