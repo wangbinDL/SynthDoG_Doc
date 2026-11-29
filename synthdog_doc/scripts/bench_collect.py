@@ -45,7 +45,9 @@ def response_of(r):
 
 
 def page_of(r):
-    for k in ("record_id", "image_path", "image", "page"):
+    # MinerU's record_id is already a stem. Official ODB names contain dots,
+    # so stripping another suffix would silently change the page identity.
+    for k in ("image_path", "image", "record_id", "page"):
         if r.get(k):
             return Path(str(r[k])).stem
     return None
