@@ -1,7 +1,9 @@
 #!/bin/bash
 # CPU worker: render one part of a wave's plan (generate.py --plan, parquet shards on JFS); existing shards are skipped,
 # so a killed part is simply rerun.
-# usage: wave_render.sh <wave> <part k> <parts N> [browser processes, default 60] [out root]
+# usage: wave_render.sh <wave> <part k, 0-based> <parts N> [browser processes, default 60] [out root]
+# (generate.py --plan-part k/N renders chunks k, k+N, ...: parts are 0..N-1; the rehearsal's 1/2 + 2/2 left chunk 0
+# unrendered)
 # (nproc follows the OMP_NUM_THREADS the platform sets to 1, so the process count is a parameter, as in pilot_render.sh)
 set -u
 W=${1:?wave}; K=${2:?part}; N=${3:?parts}; PROCS=${4:-60}
@@ -20,7 +22,7 @@ cd /data/code/ocr/synthdog-noreuse/synthdog_doc
   echo "START $(date) wave $W part $K/$N host $(hostname) procs $PROCS"
   /home/wangbin02/anaconda3/bin/python3 -u -m synthdog_doc.generate --plan $C/_plan.jsonl --plan-part "$K/$N" \
       --version 7 --out $OUT --procs $PROCS --persistent --format parquet --shot jpeg --max-tasks 0 \
-      > $OUT/_stdout_$K.txt 2>&1
+      >> $OUT/_stdout_$K.txt 2>&1
   echo "GEN_EXIT=$? $(tail -1 $OUT/_stdout_$K.txt)"
   echo "shards $(ls $OUT/shards | wc -l)"
   echo "WAVE_RENDER_DONE $W $K/$N $(date)"
