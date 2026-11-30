@@ -14,7 +14,7 @@ from pathlib import Path
 from pilot_live_progress import ARMS, accepted, display_time, failed, latest_attempt, project_progress
 
 LOCAL = dt.timezone(dt.timedelta(hours=8))
-REPORT_VERSION = 3
+REPORT_VERSION = 4
 RECIPES = {
     'A_real_synth': ('A：真实五任务 + 合成整页', 5197824, 20304),
     'B_synth': ('B：仅合成整页', 204288, 798),
@@ -48,55 +48,67 @@ def retained_success(snapshot, config, ledger, now):
     if not error.get('returncode') or not lines or not all(matches):
         return projected, evidence
     missing = {match[1] for match in matches}
-    roles = {'train': 'training', 'accept': 'acceptance', 'eval': 'inference'}
     for name, task in projected['tasks'].items():
-        match = re.fullmatch(r'(train|accept|eval)_arm_([abc])(?:_retry[1-9][0-9]*)?', name)
-        job = task.get('rjob')
-        if not match or task.get('platform') is not None or job not in missing or failed(task):
+        if task.get('platform') is not None or task.get('rjob') not in missing:
             continue
-        path = ledger / (job + '.json')
-        try:
-            raw = path.read_bytes()
-            record = json.loads(raw)
-            binding = config['actions'][name]
-            fields = ('client_log', 'client_exit', 'business_exit', 'completion')
-            expected = {binding[key] for key in fields if key in binding}
-            terminal = record['terminal']
-            worker = terminal['taskStatuses']['worker']
-            if (record['schema'] != 1 or record['status'] != 'successful_terminal_preserved' or
-                    record['job'] != job or not record['uid'] or record['task_name'] != name or
-                    record['label'] != f'arm-{match[2]}-v2' or record['role'] != roles[match[1]] or
-                    record['replicas_requested'] != 1 or terminal['phase'] != 'Succeeded' or
-                    not terminal['finishTime'] or worker.get('succeeded') != 1 or
-                    any(worker.get(k, 0) for k in ('active', 'pending', 'starting', 'failed')) or
-                    not {'client_log', 'client_exit'} <= binding.keys() or
-                    expected != set(record['bound_files'])):
-                continue
-            if any(file_sha(p) != digest for hashes in (record['bound_files'], record['source_files'])
-                   for p, digest in hashes.items()):
-                continue
-            if any(Path(binding[k]).read_text().strip() != '0' or str(task.get(k)) != '0'
-                   for k in ('client_exit', 'business_exit') if k in binding):
-                continue
-            jobs = set()
-            with Path(binding['client_log']).open(errors='replace') as stream:
-                for line in stream:
-                    jobs.update(re.findall(r'\brjob=(?:shai-core/)?(ws-[a-z0-9-]+)', line))
-            if jobs != {job}:
-                continue
-            if match[1] != 'train':
-                completion = json.loads(Path(binding['completion']).read_text())
-                status = {'accept': 'training_accepted', 'eval': 'inference_complete'}[match[1]]
-                if (task.get('completion_path') != binding['completion'] or
-                        task.get('artifact_status') != status or completion.get('status') != status):
-                    continue
-            task['platform'] = terminal
-            evidence[name] = {'job': job, 'uid': record['uid'], 'ledger': str(path),
-                              'ledger_sha256': hashlib.sha256(raw).hexdigest()}
-        except (OSError, ValueError, KeyError, TypeError, AttributeError):
-            # Missing, changed or partial evidence cannot promote a task to complete.
-            continue
+        record = verified_terminal_record(name, task, config, ledger)
+        if record:
+            task['platform'] = record['terminal']
+            evidence[name] = record['evidence']
     return projected, evidence
+
+
+def verified_terminal_record(name, task, config, ledger):
+    """Validate one historical record; this function never promotes live state."""
+    roles = {'train': 'training', 'accept': 'acceptance', 'eval': 'inference'}
+    match = re.fullmatch(r'(train|accept|eval)_arm_([abc])(?:_retry[1-9][0-9]*)?', name)
+    job = task.get('rjob')
+    if not match or not job or failed(task):
+        return None
+    path = ledger / (job + '.json')
+    try:
+        raw = path.read_bytes()
+        record = json.loads(raw)
+        binding = config['actions'][name]
+        fields = ('client_log', 'client_exit', 'business_exit', 'completion')
+        expected = {binding[key] for key in fields if key in binding}
+        terminal = record['terminal']
+        worker = terminal['taskStatuses']['worker']
+        if (record['schema'] != 1 or record['status'] != 'successful_terminal_preserved' or
+                record['job'] != job or not record['uid'] or record['task_name'] != name or
+                record['label'] != f'arm-{match[2]}-v2' or record['role'] != roles[match[1]] or
+                record['replicas_requested'] != 1 or terminal['phase'] != 'Succeeded' or
+                not terminal['finishTime'] or worker.get('succeeded') != 1 or
+                any(worker.get(k, 0) for k in ('active', 'pending', 'starting', 'failed')) or
+                not {'client_log', 'client_exit'} <= binding.keys() or
+                expected != set(record['bound_files'])):
+            return None
+        if any(file_sha(p) != digest for hashes in (record['bound_files'], record['source_files'])
+               for p, digest in hashes.items()):
+            return None
+        if any(Path(binding[k]).read_text().strip() != '0' or str(task.get(k)) != '0'
+               for k in ('client_exit', 'business_exit') if k in binding):
+            return None
+        jobs = set()
+        with Path(binding['client_log']).open(errors='replace') as stream:
+            for line in stream:
+                jobs.update(re.findall(r'\brjob=(?:shai-core/)?(ws-[a-z0-9-]+)', line))
+        if jobs != {job}:
+            return None
+        if match[1] != 'train':
+            completion = json.loads(Path(binding['completion']).read_text())
+            status = {'accept': 'training_accepted', 'eval': 'inference_complete'}[match[1]]
+            if (task.get('completion_path') != binding['completion'] or
+                    task.get('artifact_status') != status or completion.get('status') != status):
+                return None
+        return {'terminal': terminal,
+                'completion_sha256': record['bound_files'].get(binding.get('completion')),
+                'evidence': {
+            'job': job, 'uid': record['uid'], 'ledger': str(path),
+            'ledger_sha256': hashlib.sha256(raw).hexdigest()}}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        # Missing, changed or partial evidence cannot promote a task to complete.
+        return None
 
 
 def elapsed_seconds(value):
@@ -151,19 +163,77 @@ def speed_window(log, steps, now):
             'remaining_compute_seconds': (total - end) * duration / 20}
 
 
+def receipt_matches_training(train, receipt, arm):
+    return (receipt.get('status') == 'training_accepted' and receipt.get('arm') == arm and
+            bool(train.get('run_dir')) and receipt.get('run_dir') == train['run_dir'] and
+            bool(train.get('rjob')) and receipt.get('terminal_record', {}).get('rjob') == train['rjob'])
+
+
 def training_accepted(train, acceptance, receipt, arm):
     return (not failed(train) and not failed(acceptance) and
             (train.get('platform') or {}).get('phase') == 'Succeeded' and
             str(train.get('client_exit')) == '0' and
             accepted(acceptance, 'training_accepted') and
             (acceptance.get('platform') or {}).get('phase') == 'Succeeded' and
-            receipt.get('status') == 'training_accepted' and receipt.get('arm') == arm and
-            bool(train.get('run_dir')) and receipt.get('run_dir') == train['run_dir'] and
-            bool(train.get('rjob')) and receipt.get('terminal_record', {}).get('rjob') == train['rjob'])
+            receipt_matches_training(train, receipt, arm))
 
 
-def make_report(snapshot, pilot, logs, now, acceptance_receipts=None):
+def historical_acceptance_matches(snapshot, letter, record):
+    """A display hint must still name the latest train and acceptance attempts."""
+    train = latest_attempt(snapshot['tasks'], 'train_arm_' + letter)
+    acceptance = latest_attempt(snapshot['tasks'], 'accept_arm_' + letter)
+    train_name = next((key for key, task in snapshot['tasks'].items() if task is train), None)
+    name = next((key for key, task in snapshot['tasks'].items() if task is acceptance), None)
+    phases = [(task.get('platform') or {}).get('phase') for task in (train, acceptance)]
+    return (bool(record) and None in phases and
+            all(phase in (None, 'Succeeded') for phase in phases) and
+            not failed(train) and not failed(acceptance) and
+            str(train.get('client_exit')) == '0' and accepted(acceptance, 'training_accepted') and
+            bool(train.get('rjob')) and record.get('train_job') == train['rjob'] and
+            bool(train.get('run_dir')) and record.get('train_run_dir') == train['run_dir'] and
+            bool(train_name) and record.get('train_task_name') == train_name and
+            bool(name) and record.get('accept_task_name') == name and
+            bool(acceptance.get('rjob')) and record.get('job') == acceptance['rjob'] and
+            bool(acceptance.get('completion_path')) and
+            record.get('completion_path') == acceptance['completion_path'])
+
+
+def recorded_acceptances(snapshot, config, ledger):
+    """Keep a historical display hint, without declaring unknown jobs successful."""
+    evidence = {}
+    for arm, letter in ARMS.items():
+        train = latest_attempt(snapshot['tasks'], 'train_arm_' + letter)
+        acceptance = latest_attempt(snapshot['tasks'], 'accept_arm_' + letter)
+        phases = [(task.get('platform') or {}).get('phase') for task in (train, acceptance)]
+        if (None not in phases or any(phase not in (None, 'Succeeded') for phase in phases) or
+                failed(train) or failed(acceptance) or str(train.get('client_exit')) != '0' or
+                not accepted(acceptance, 'training_accepted')):
+            continue
+        name = next(name for name, task in snapshot['tasks'].items() if task is acceptance)
+        record = verified_terminal_record(name, acceptance, config, ledger)
+        if not record:
+            continue
+        try:
+            # Check the identity in the same byte string whose digest the ledger binds.
+            content = Path(acceptance['completion_path']).read_bytes()
+            if hashlib.sha256(content).hexdigest() != record['completion_sha256']:
+                continue
+            if not receipt_matches_training(train, json.loads(content), arm):
+                continue
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            continue
+        train_name = next(name for name, task in snapshot['tasks'].items() if task is train)
+        evidence[arm] = {**record['evidence'], 'train_job': train['rjob'],
+                         'train_task_name': train_name,
+                         'train_run_dir': train['run_dir'], 'accept_task_name': name,
+                         'completion_path': acceptance['completion_path'],
+                         'completion_sha256': record['completion_sha256']}
+    return evidence
+
+
+def make_report(snapshot, pilot, logs, now, acceptance_receipts=None, history_evidence=None):
     acceptance_receipts = acceptance_receipts or {}
+    history_evidence = history_evidence or {}
     # Hide unbound acceptance assertions before projecting the human-facing status.
     projected = json.loads(json.dumps(snapshot))
     qualified = {}
@@ -196,6 +266,21 @@ def make_report(snapshot, pilot, logs, now, acceptance_receipts=None):
         trained = qualified[arm]
         steps = train.get('training_steps')
         status = progress['arms'][arm]
+        matching_history = not trained and historical_acceptance_matches(
+            snapshot, letter, history_evidence.get(arm))
+        historical = matching_history and not failed(evaluation)
+        if historical:
+            status = '已有与本次训练匹配的验收记录；平台终态本次未取到，待核对'
+            if (evaluation.get('platform') or {}).get('phase') == 'Running':
+                shards = evaluation.get('progress') or {}
+                complete = sum(value.get('stage') == 'complete' for value in shards.values())
+                status = f'评测推理中；完成 {complete} / 8 个分片；' + status
+            if progress['stale']:
+                status = '状态观测已过期；上次：' + status
+        elif matching_history and failed(evaluation):
+            status = '评测推理任务未成功，正在核查'
+            if progress['stale']:
+                status = '状态观测已过期；上次：' + status
         eta = '未取到可靠耗时依据'
         if trained:
             completed.append([label + '训练', f'{budget:,} 步；存点与数据消费验收通过'])
@@ -218,6 +303,8 @@ def make_report(snapshot, pilot, logs, now, acceptance_receipts=None):
             running.append([label, status, eta])
         if count < 6:
             prerequisite = '已验收模型的推理、评分与配对比较' if trained else '本组训练完成及存点、数据消费验收'
+            if historical:
+                prerequisite = '已有本次训练验收记录，待平台终态核对后确认推理与评分状态'
             remaining.append([label + f'剩余 {6 - count} 项评分', prerequisite, '开跑后按实际进度更新'])
     if not running:
         running = [['无', '三组分数已核验发布', '—']]
@@ -315,7 +402,8 @@ def publish(root, out, now=None):
                 content = Path(path).read_bytes()
                 acceptance_receipts[letter] = json.loads(content)
                 acceptance_hashes[letter] = hashlib.sha256(content).hexdigest()
-        report = make_report(snapshot, pilot, logs, now, acceptance_receipts)
+        history = recorded_acceptances(snapshot, json.loads(config_raw), root / 'terminal_ledger_v1')
+        report = make_report(snapshot, pilot, logs, now, acceptance_receipts, history)
         if terminal_evidence:
             report['notes'].append('平台已回收的历史任务，按同一任务的已保存成功记录、退出码和产物摘要核验；不改变训练或评测放行条件。')
         file = now.astimezone(LOCAL).strftime('%Y%m%dT%H%M%S') + '.html'
@@ -333,6 +421,7 @@ def publish(root, out, now=None):
                   'source_sha256': {str(p): hashlib.sha256(b).hexdigest() for p, b in zip(source_paths, raw)},
                   'watch_config_sha256': hashlib.sha256(config_raw).hexdigest(),
                   'retained_terminal_evidence': terminal_evidence,
+                  'recorded_acceptance_evidence': history,
                   'acceptance_sha256': acceptance_hashes,
                   'log_evidence': {k: {f: v[f] for f in ('mtime', 'tail_sha256', 'bytes_read') if f in v}
                                    for k, v in logs.items()}}

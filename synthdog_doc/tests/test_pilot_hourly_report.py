@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 from pilot_hourly_report import (  # noqa: E402
     make_report,
     publish,
+    recorded_acceptances,
     render,
     retained_success,
     speed_window,
@@ -193,7 +194,7 @@ def test_collected_success_finishes_report_without_changing_watcher(retained):
     assert any(row[0].startswith('B：') for row in report['running'])
 
 
-@pytest.mark.parametrize('case', ['timeout', 'timeout_string', 'malformed_stderr',
+@pytest.mark.parametrize('case', ['timeout', 'timeout_string', 'malformed_stderr', 'zero_returncode',
                                  'forbidden', 'mixed_error', 'wrong_notfound', 'stale',
                                  'changed_log', 'wrong_role', 'wrong_attempt', 'active_replica',
                                  'changed_completion', 'changed_source', 'live_failed', 'new_pending',
@@ -208,6 +209,8 @@ def test_retention_never_converts_unknown_or_changed_attempt_to_success(retained
         s['platform_query_error'] = 'Command brainctl timed out after 25 seconds'
     elif case == 'malformed_stderr':
         s['platform_query_error']['stderr'] = None
+    elif case == 'zero_returncode':
+        s['platform_query_error']['returncode'] = 0
     elif case == 'mixed_error':
         s['platform_query_error']['stderr'] += 'Forbidden\n'
     elif case == 'wrong_notfound':
@@ -281,3 +284,168 @@ def test_new_report_version_creates_revision_and_keeps_old_archive(tmp_path):
     assert first['file'] != revision['file']
     assert (out / first['file']).read_bytes() == original
     assert publish(root, out, NOW + dt.timedelta(minutes=6))['status'] == 'not_due'
+
+
+@pytest.fixture
+def historical_acceptance(retained):
+    s, config, ledger, path, pilot, receipts = retained
+    name, job = 'accept_arm_b', 'ws-pilot-accept-b'
+    s['tasks']['train_arm_b']['platform'] = None
+    s['tasks']['train_arm_b']['training_steps'] = [798, 798]
+    binding = {}
+    for key, content in {'client_log': 'rjob=shai-core/' + job, 'client_exit': '0\n',
+                         'business_exit': '0\n', 'completion': json.dumps(receipts['b'])}.items():
+        p = ledger / ('accept_' + key)
+        p.write_text(content)
+        binding[key] = str(p)
+    s['tasks'][name] = {'platform': None, 'rjob': job, 'client_exit': '0', 'business_exit': '0',
+                        'artifact_status': 'training_accepted', 'completion_path': binding['completion']}
+    config['actions'][name] = binding
+    record = json.loads(path.read_text())
+    record.update(job=job, task_name=name, role='acceptance',
+                  bound_files={p: hashlib.sha256(Path(p).read_bytes()).hexdigest()
+                               for p in binding.values()})
+    path = ledger / (job + '.json')
+    path.write_text(json.dumps(record))
+    s['platform_query_error'] = 'Command brainctl timed out after 25 seconds'
+    return s, config, ledger, path, pilot, receipts
+
+
+@pytest.mark.parametrize('error', ['timeout after 25s', {'returncode': 1, 'stderr': 'Forbidden'}])
+def test_unavailable_platform_preserves_bound_history_hint_without_promoting_success(
+        historical_acceptance, error):
+    s, config, ledger, _, pilot, receipts = historical_acceptance
+    s['platform_query_error'] = error
+    original = json.loads(json.dumps(s))
+    projected, retained = retained_success(s, config, ledger, NOW)
+    history = recorded_acceptances(projected, config, ledger)
+    report = make_report(projected, pilot, {}, NOW, receipts, history)
+    assert list(history) == ['B_synth']
+    assert retained == {} and projected == original and s == original
+    assert report['verified_finetuned_scores'] == 6 and report['rate_windows'] == {}
+    assert not any(row[0].startswith('B：') and row[0].endswith('训练')
+                   for row in report['completed'])
+    row = next(row for row in report['running'] if row[0].startswith('B：'))
+    assert row[1] == '已有与本次训练匹配的验收记录；平台终态本次未取到，待核对'
+
+
+@pytest.mark.parametrize('case', ['new_train', 'new_accept', 'changed_receipt', 'wrong_arm',
+                                 'missing_ledger', 'wrong_job', 'train_failed', 'accept_failed',
+                                 'train_running', 'accept_pending', 'nonzero_exit'])
+def test_history_hint_requires_the_current_attempt_and_unchanged_receipt(historical_acceptance, case):
+    s, config, ledger, path, _, receipts = historical_acceptance
+    if case == 'new_train':
+        s['tasks']['train_arm_b_retry1'] = {**s['tasks']['train_arm_b'], 'rjob': 'new-job'}
+    elif case == 'new_accept':
+        s['tasks']['accept_arm_b_retry1'] = dict(s['tasks']['accept_arm_b'])
+        config['actions']['accept_arm_b_retry1'] = dict(config['actions']['accept_arm_b'])
+    elif case == 'changed_receipt':
+        Path(config['actions']['accept_arm_b']['completion']).write_text('{"status":"changed"}')
+    elif case == 'wrong_arm':
+        s['tasks']['train_arm_b']['run_dir'] = '/new-run'
+    elif case == 'missing_ledger':
+        path.unlink()
+    elif case == 'wrong_job':
+        s['tasks']['accept_arm_b']['rjob'] = 'ws-another'
+    elif case == 'nonzero_exit':
+        s['tasks']['accept_arm_b']['client_exit'] = '143'
+    else:
+        role, phase = case.split('_')
+        s['tasks'][role + '_arm_b']['platform'] = {'phase': phase.capitalize()}
+    assert recorded_acceptances(s, config, ledger) == {}
+
+
+def test_stale_history_remains_explicitly_stale(historical_acceptance):
+    s, config, ledger, _, pilot, receipts = historical_acceptance
+    s['observed_at'] = (NOW - dt.timedelta(seconds=301)).isoformat()
+    history = recorded_acceptances(s, config, ledger)
+    report = make_report(s, pilot, {}, NOW, receipts, history)
+    row = next(row for row in report['running'] if row[0].startswith('B：'))
+    assert row[1].startswith('状态观测已过期；上次：已有与本次训练匹配的验收记录')
+    assert report['stale'] and report['rate_windows'] == {}
+
+
+def test_publisher_keeps_history_separate_from_retained_terminal(historical_acceptance):
+    s, config, ledger, _, pilot, _ = historical_acceptance
+    root = ledger / 'run'
+    root.mkdir()
+    (root / 'terminal_ledger_v1').symlink_to(ledger, target_is_directory=True)
+    (ledger / 'portal_src').mkdir()
+    (ledger / 'portal_src/pilot_qwen35.json').write_text(json.dumps(pilot))
+    (root / 'pilot_watch.latest.json').write_text(json.dumps(s))
+    (root / 'pilot_watch.config.json').write_text(json.dumps(config))
+    out = ledger / 'public'
+    result = publish(root, out, NOW)
+    record = json.loads((root / 'hourly_report.latest.json').read_text())
+    assert list(record['recorded_acceptance_evidence']) == ['B_synth']
+    assert record['retained_terminal_evidence'] == {}
+    assert '已有与本次训练匹配的验收记录' in (out / result['file']).read_text()
+    assert json.loads((root / 'pilot_watch.latest.json').read_text()) == s
+
+
+def test_history_does_not_trust_an_unbound_in_memory_receipt(historical_acceptance):
+    s, config, ledger, _, pilot, receipts = historical_acceptance
+    s['tasks']['train_arm_b_retry1'] = {**s['tasks']['train_arm_b'],
+                                       'rjob': 'new-job', 'run_dir': '/new-run'}
+    receipts['b'].update(run_dir='/new-run', terminal_record={'rjob': 'new-job'})
+    history = recorded_acceptances(s, config, ledger)
+    assert history == {}
+    report = make_report(s, pilot, {}, NOW, receipts, history)
+    row = next(row for row in report['running'] if row[0].startswith('B：'))
+    assert '已有与本次训练匹配' not in row[1]
+
+
+@pytest.mark.parametrize('field', ['rjob', 'run_dir', 'train_name', 'accept_name', 'accept_job'])
+def test_old_history_cannot_be_reused_with_new_attempt(historical_acceptance, field):
+    s, config, ledger, _, pilot, receipts = historical_acceptance
+    history = recorded_acceptances(s, config, ledger)
+    assert history
+    if field in ('rjob', 'run_dir'):
+        s['tasks']['train_arm_b_retry1'] = {**s['tasks']['train_arm_b'], field: 'new'}
+    elif field == 'train_name':
+        s['tasks']['train_arm_b_retry1'] = dict(s['tasks']['train_arm_b'])
+    elif field == 'accept_name':
+        s['tasks']['accept_arm_b_retry1'] = dict(s['tasks']['accept_arm_b'])
+    else:
+        s['tasks']['accept_arm_b']['rjob'] = 'new'
+    report = make_report(s, pilot, {}, NOW, receipts, history)
+    row = next(row for row in report['running'] if row[0].startswith('B：'))
+    assert '已有与本次训练匹配' not in row[1]
+
+
+def test_replacing_completion_after_ledger_validation_rejects_history(historical_acceptance, monkeypatch):
+    import pilot_hourly_report as module
+    s, config, ledger, _, _, _ = historical_acceptance
+    original = module.verified_terminal_record
+
+    def replace_after_validation(*args):
+        record = original(*args)
+        if record:
+            Path(config['actions']['accept_arm_b']['completion']).write_text('{"status":"changed"}')
+        return record
+
+    monkeypatch.setattr(module, 'verified_terminal_record', replace_after_validation)
+    assert recorded_acceptances(s, config, ledger) == {}
+
+
+def test_history_preserves_known_inference_progress(historical_acceptance):
+    s, config, ledger, _, pilot, receipts = historical_acceptance
+    evaluation = s['tasks']['eval_arm_b_retry1']
+    evaluation.update(platform={'phase': 'Running'}, artifact_status=None,
+                      progress={'0': {'stage': 'complete'}, '1': {'stage': 'recognizing'}})
+    history = recorded_acceptances(s, config, ledger)
+    report = make_report(s, pilot, {}, NOW, receipts, history)
+    row = next(row for row in report['running'] if row[0].startswith('B：'))
+    assert row[1].startswith('评测推理中；完成 1 / 8 个分片；已有与本次训练匹配')
+
+
+@pytest.mark.parametrize('phase,exit_code', [('Failed', '0'), ('Stopped', '0'), (None, '143')])
+def test_history_preserves_inference_failure_and_staleness(historical_acceptance, phase, exit_code):
+    s, config, ledger, _, pilot, receipts = historical_acceptance
+    s['tasks']['eval_arm_b_retry1'].update(platform={'phase': phase}, client_exit=exit_code)
+    s['observed_at'] = (NOW - dt.timedelta(seconds=301)).isoformat()
+    history = recorded_acceptances(s, config, ledger)
+    assert history
+    report = make_report(s, pilot, {}, NOW, receipts, history)
+    row = next(row for row in report['running'] if row[0].startswith('B：'))
+    assert row[1] == '状态观测已过期；上次：评测推理任务未成功，正在核查'
