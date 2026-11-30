@@ -193,7 +193,8 @@ def test_collected_success_finishes_report_without_changing_watcher(retained):
     assert any(row[0].startswith('B：') for row in report['running'])
 
 
-@pytest.mark.parametrize('case', ['timeout', 'forbidden', 'mixed_error', 'wrong_notfound', 'stale',
+@pytest.mark.parametrize('case', ['timeout', 'timeout_string', 'malformed_stderr',
+                                 'forbidden', 'mixed_error', 'wrong_notfound', 'stale',
                                  'changed_log', 'wrong_role', 'wrong_attempt', 'active_replica',
                                  'changed_completion', 'changed_source', 'live_failed', 'new_pending',
                                  'missing_bound_file', 'wrong_exit'])
@@ -203,6 +204,10 @@ def test_retention_never_converts_unknown_or_changed_attempt_to_success(retained
     record = json.loads(path.read_text())
     if case in ('timeout', 'forbidden'):
         s['platform_query_error']['stderr'] = {'timeout': 'deadline exceeded', 'forbidden': 'Forbidden'}[case]
+    elif case == 'timeout_string':
+        s['platform_query_error'] = 'Command brainctl timed out after 25 seconds'
+    elif case == 'malformed_stderr':
+        s['platform_query_error']['stderr'] = None
     elif case == 'mixed_error':
         s['platform_query_error']['stderr'] += 'Forbidden\n'
     elif case == 'wrong_notfound':
@@ -233,6 +238,29 @@ def test_retention_never_converts_unknown_or_changed_attempt_to_success(retained
     projection, evidence = retained_success(s, config, ledger, NOW)
     assert evidence == {}
     assert projection == s
+
+
+def test_platform_timeout_still_publishes_known_scores_without_claiming_runtime(tmp_path):
+    root = tmp_path / 'run'
+    root.mkdir()
+    (tmp_path / 'portal_src').mkdir()
+    pilot = {'runs': [{'arm': 'B_synth', 'stages': {
+        stage: {'results': {key: {'status': 'verified'} for key in ('official', 'real', 'synthetic')}}
+        for stage in ('one', 'two')}}]}
+    (tmp_path / 'portal_src/pilot_qwen35.json').write_text(json.dumps(pilot))
+    state = snapshot(None)
+    state['platform_query_error'] = 'Command brainctl timed out after 25 seconds'
+    (root / 'pilot_watch.latest.json').write_text(json.dumps(state))
+    out = tmp_path / 'public'
+    result = publish(root, out, NOW)
+    report = json.loads((root / 'hourly_report.latest.json').read_text())
+    assert result['status'] == 'hourly_report_published'
+    assert report['verified_finetuned_scores'] == 6
+    assert report['retained_terminal_evidence'] == {}
+    assert report['rate_windows'] == {}
+    row = next(row for row in report['running'] if row[0].startswith('C：'))
+    assert row[1] == '最近进度 50 / 7,817 步；运行状态待核对'
+    assert 'timed out' not in (out / result['file']).read_text()
 
 
 def test_new_report_version_creates_revision_and_keeps_old_archive(tmp_path):

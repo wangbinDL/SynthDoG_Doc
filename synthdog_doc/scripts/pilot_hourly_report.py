@@ -38,6 +38,10 @@ def retained_success(snapshot, config, ledger, now):
     if not -60 <= (now - observed).total_seconds() <= 300:
         return projected, evidence
     error = snapshot.get('platform_query_error') or {}
+    # The watcher stores TimeoutExpired / JSONDecodeError as a plain string.
+    # Only a structured, exact NotFound response can use retained success.
+    if not isinstance(error, dict) or not isinstance(error.get('stderr', ''), str):
+        return projected, evidence
     lines = [line.strip() for line in error.get('stderr', '').splitlines() if line.strip()]
     pattern = r'Error from server \(NotFound\): rjobs\.rjob\.brainpp\.cn "(ws-[a-z0-9-]+)" not found'
     matches = [re.fullmatch(pattern, line) for line in lines]
