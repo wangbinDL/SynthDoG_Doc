@@ -20,7 +20,28 @@ LOGD=/data/synthdog-doc/scale-2m/logs/${RUN:-rehearsal}/$W
 PY=/home/wangbin02/anaconda3/bin/python3
 LANGS=${LANGS:-en,zh-Hans,hi,es,ar,fr,bn,pt,id,ur,ru,de,ja,vi,ko,zh-Hant,tr,fa,th,it}   # photo_assign / pack_enrich
                                                                     # default to the 10 legacy languages: always passed
-mapfile -t LGROUPS < <($PY -c "import sys; l = sys.argv[1].split(','); n = min(int(sys.argv[2]), len(l)); print('\n'.join(','.join(l[i::n]) for i in range(n)))" "$LANGS" "${NPROC:-4}")
+# languages over processes by their work, longest first (round-robin gave 10 languages 3 + 3 + 2 + 2: the 3-language
+# processes ran ~50 % longer): packs by the jobs of _ranges.json, news photos by the wave's news stories
+balance() {   # balance <weights json {lang: n}> <groups>
+  $PY - "$1" "$2" <<'PYEOF'
+import json, sys
+w, n = json.loads(sys.argv[1]), int(sys.argv[2])
+groups, load = [[] for _ in range(min(n, len(w)))], [0] * min(n, len(w))
+for lg in sorted(w, key=lambda x: -w[x]):
+    k = load.index(min(load))
+    groups[k].append(lg)
+    load[k] += w[lg] or 1
+print("\n".join(",".join(g) for g in groups if g))
+PYEOF
+}
+PW=$($PY -c "
+import json, sys
+from pathlib import Path
+c, langs = Path(sys.argv[1]), sys.argv[2].split(',')
+r = json.loads((c / '_ranges.json').read_text()) if (c / '_ranges.json').exists() else {}
+print(json.dumps({lg: sum(b - a for a, b in (r.get(lg) or {}).values()) for lg in langs}))" "$C" "$LANGS")
+NPROC=${NPROC:-5}                     # 10 languages -> 2 each, 20 -> 4 each; packs hold 96 / route in all
+mapfile -t LGROUPS < <(balance "$PW" $NPROC)
 # news: the languages' cut pools differ a lot (zh-Hans needs ~4x the raw articles of en): longest processing first
 mapfile -t NGROUPS < <($PY - "$C" "$LANGS" "${NEWS_NPROC:-2}" <<'PYEOF'
 import sys
@@ -63,7 +84,7 @@ if [ "$PHASE" = 1 ] || [ "$PHASE" = all ]; then
   pids=()
   for g in "${!LGROUPS[@]}"; do
     $PY -u scripts/content/gen_packs.py --out $C --seeds $ROOT/library/seeds --langs "${LGROUPS[$g]}" "${GEN_ARGS[@]}" \
-        --sol-cap ${SOL_CAP:-24} --ds-cap ${DS_CAP:-64} >> $LOGD/packs_$g.log 2>&1 &
+        --sol-cap ${SOL_CAP:-$((96 / NPROC))} --ds-cap ${DS_CAP:-$((256 / NPROC))} >> $LOGD/packs_$g.log 2>&1 &
     pids+=($!)
   done
   for g in "${!NGROUPS[@]}"; do
@@ -93,9 +114,16 @@ if [ "$PHASE" = 2 ] || [ "$PHASE" = all ]; then
         >> $LOGD/photos_$k.log 2>&1 &
     pids+=($!)
   done
-  mapfile -t PGROUPS < <($PY -c "import sys; l = sys.argv[1].split(','); print('\n'.join(','.join(l[i::4]) for i in range(min(4, len(l)))))" "$LANGS")
+  NW=$($PY -c "
+import json, sys
+from pathlib import Path
+c, langs = Path(sys.argv[1]), sys.argv[2].split(',')
+print(json.dumps({lg: sum(1 for _ in open(c / lg / 'news.jsonl', encoding='utf-8')) if (c / lg / 'news.jsonl').exists() else 0
+                  for lg in langs}))" "$C" "$LANGS")
+  mapfile -t PGROUPS < <(balance "$NW" $NPROC)
   for g in "${!PGROUPS[@]}"; do
-    $PY -u -m synthdog_doc.photo_assign --kind news --strict --content $C --langs "${PGROUPS[$g]}" --cap 24 --workers 96 \
+    $PY -u -m synthdog_doc.photo_assign --kind news --strict --content $C --langs "${PGROUPS[$g]}" --cap $((96 / NPROC)) \
+        --workers $((384 / NPROC)) \
         >> $LOGD/photos_news_$g.log 2>&1 &
     pids+=($!)
   done
