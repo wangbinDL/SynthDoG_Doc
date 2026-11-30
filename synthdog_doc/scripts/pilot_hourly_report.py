@@ -205,8 +205,8 @@ def make_report(snapshot, pilot, logs, now, acceptance_receipts=None):
             if rate:
                 windows[letter] = rate
                 hours = rate['remaining_compute_seconds'] / 3600
-                eta = (f"剩余计算约 {hours:.1f} 小时；最近20步 {rate['seconds_per_step']:.2f} 秒/步；"
-                       '不含后续保存、验收、排队与评测')
+                eta = (f"按最近20步计时推算约 {hours:.1f} 小时；{rate['seconds_per_step']:.2f} 秒/步；"
+                       '窗口可能含保存停顿，未另计后续保存、验收、排队与评测')
             status += f'（{steps[0] / budget:.1%}）'
         count = model_scores.get(arm, 0)
         if count:
