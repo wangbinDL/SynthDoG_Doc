@@ -23,6 +23,7 @@ from .langs import LANGS, TOP20
 CONTENT = Path("/data/synthdog-doc/content")
 MODEL = "pool:sol"
 KEY = "mid"
+EFFORT = "low"
 NONPHOTO = re.compile(r"chart|diagram|graph|screenshot|logo|sign\b|signage|poster|table|label|page|document|"
                       r"cover|text|banner|infographic|map\b|slide|scan|certificate|form\b", re.I)
 SUBJ_TOPIC = [("scien|wissen|ciên|cienc|naturw|विज्ञान|বিজ্ঞান|سائنس|علوم|наук|ipa|sains", "science"),
@@ -149,7 +150,7 @@ def work(kind, lang, idx, ctx, topic, k, what, genre, caplen, seed=5, lenient=Fa
     prompt = PROMPT.format(lname=L.name, genre=genre, countries=", ".join(L.countries), what=what, context=ctx,
                            cands=lines, k=k, caplen=caplen,
                            lenient=LENIENT if lenient else ((STRICT if kind == "lesson" else STRICT_STORY) if strict else ""))
-    text, meta = llm.call(MODEL, prompt, max_tokens=4000, effort="low", timeout=300, json_mode="sol" in MODEL, key=KEY)
+    text, meta = llm.call(MODEL, prompt, max_tokens=4000, effort=EFFORT, timeout=300, json_mode="sol" in MODEL, key=KEY)
     obj = llm.extract_json(text)
     if isinstance(obj, list):
         obj = {"photos": obj}
@@ -171,7 +172,7 @@ def work(kind, lang, idx, ctx, topic, k, what, genre, caplen, seed=5, lenient=Fa
 
 
 def main():
-    global CONTENT, MODEL, KEY
+    global CONTENT, MODEL, KEY, EFFORT
     ap = argparse.ArgumentParser()
     ap.add_argument("--kind", required=True, choices=["news", "lesson", "ppt", "feature"])
     ap.add_argument("--langs", default=",".join(TOP20))   # the production set (LANG_ORDER is the legacy 10)
@@ -179,13 +180,14 @@ def main():
     ap.add_argument("--content", default=str(CONTENT), help="content root")
     ap.add_argument("--model", default=MODEL)
     ap.add_argument("--key", default=KEY)
+    ap.add_argument("--effort", default=EFFORT, help="reasoning effort (low; none for DeepSeek: no reasoning tokens)")
     ap.add_argument("--cap", type=int, default=48, help="requests in flight per route of a pool in this process")
     ap.add_argument("--rps", type=float, default=0, help="request pacing (0 = none)")
     ap.add_argument("--strict", action="store_true", help="re-assign every item with the strict relevance rule")
     ap.add_argument("--retry-empty", action="store_true",
                     help="second, more lenient pass (more candidates, file photos allowed) for items without a photo")
     a = ap.parse_args()
-    CONTENT, MODEL, KEY = Path(a.content), a.model, a.key
+    CONTENT, MODEL, KEY, EFFORT = Path(a.content), a.model, a.key, a.effort
     if MODEL.startswith("pool:"):
         llm.set_pool_cap(MODEL[5:], a.cap)
     elif a.rps:
