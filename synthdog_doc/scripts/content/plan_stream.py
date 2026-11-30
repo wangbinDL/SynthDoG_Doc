@@ -50,6 +50,32 @@ def load(content, lang, kind):
              "_roll_n": r.get("_roll_n") or 0} for r in rows if r["_idx"] in ok]
 
 
+def front_load_carried(lang_chunks):
+    """Carried packs (rolled over from earlier waves) into the first document slots of the chunks. A chunk prints its
+    first ~60-70 % of units (the rest is the slack); carried packs dealt in pop order filled whole early chunks, tail
+    slots included, missed print again and retired (2M run a09: roll-2 papers printed 96 % in the front half of a
+    chunk, 7 % in the back half). Slots stay where they are; packs (with their photo-essay flag) are re-dealt: the
+    first slot of every chunk, then the second, ... take the carried packs, most-rolled first."""
+    by_kind = defaultdict(list)
+    for ci, ch in enumerate(lang_chunks):
+        for u in ch["units"]:
+            if u.get("type") == "doc":
+                by_kind[u["pack_kind"]].append((ci, u))
+    for slots in by_kind.values():
+        packs = [{k: u[k] for k in ("pack_idx", "pack_pid", "_roll", "photoessay") if k in u} for _, u in slots]
+        if not any(p.get("_roll") for p in packs):
+            continue
+        packs.sort(key=lambda p: -(p.get("_roll") or 0))          # stable: the plan's order within a roll count
+        seen, ranked = defaultdict(int), []
+        for ci, u in slots:
+            ranked.append((seen[ci], ci, u))
+            seen[ci] += 1
+        ranked.sort(key=lambda x: (x[0], x[1]))
+        for (_, _, u), p in zip(ranked, packs):
+            u.pop("photoessay", None)
+            u.update(p)
+
+
 def photo_counts(lang, kind):
     """Usable large photos per pack, as the renderer sees them (current pack version, file present)."""
     from synthdog_doc import corpus as C
@@ -117,7 +143,7 @@ def main():
                             break
                         r = free[kind].pop()
                         u = {"type": "doc", "doc_id": f"d{k:03d}", "pack_kind": kind, "pack_idx": r["_idx"],
-                             "pack_pid": r["_pid"], "max_pages": MAX_PAGES[kind]}
+                             "pack_pid": r["_pid"], "max_pages": MAX_PAGES[kind], "_roll": r["_roll_n"]}
                         if t == "magazine":
                             u["photoessay"] = r["fmt"] != "interview" and ph.get(r["_idx"], 0) >= 2 and rng.random() < 0.3
                             n_story += STORIES["feature_filler"] * 2
@@ -132,6 +158,7 @@ def main():
                     ch["units"] = units
                 ch["_demand"] = n_story
                 lang_chunks.append(ch)
+        front_load_carried(lang_chunks)
         # deal the language's stories: demand-proportional, scaled down if short
         demand = sum(c["_demand"] for c in lang_chunks)
         scale = min(1.0, len(news) / demand) if demand else 0.0
@@ -154,6 +181,8 @@ def main():
     random.Random(a.seed).shuffle(chunks)
     with open(a.out, "w", encoding="utf-8") as fh:
         for c in chunks:
+            for u in c["units"]:
+                u.pop("_roll", None)
             fh.write(json.dumps(c, ensure_ascii=False) + "\n")
     Path(a.out).with_suffix(".summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1))
     short = {lg: dict(s["_left"], news_scale=s["_news_scale"]) for lg, s in summary.items()}
