@@ -96,7 +96,8 @@ share_off() {
   [ -n "$MARK" ] || return 0
   rm -f $MARK; MARK=""; log "SHARE off"
 }
-trap share_off EXIT
+# no EXIT trap: a driver stopped by hand (to restart it) must not drop the marker while its generation job still runs
+# on the worker; a marker left by a driver that died expires after 90 minutes (llm._share_watch)
 
 render_all() {   # render_all <wave> [inject kill]: one part per render worker, a failed part rerun once
   local W=$1 k rc
@@ -193,7 +194,8 @@ EOF
     verify_gate $W $T lost; rc=$?
     [ $rc = 1 ] && grep -q empty_chunks $RES/gate_$W.json || die "gate of $W did not block on the two missing shards (rc $rc)"
     log "INJECT gate blocked as expected: $(cat $RES/gate_$W.json | head -c 400)"
-    render_all $W || die "re-render $W"
+    sleep 150                 # the moved shards' entries stay visible to the other workers' JuiceFS clients for a while
+    render_all $W || die "re-render $W"   # (a rename keeps the inode): re-rendering at once skipped them (canary w05)
   fi
   verify_gate $W $T final; rc=$?
   [ $rc = 0 ] || die "gate $W rc $rc: $(head -c 600 $RES/gate_$W.json 2>/dev/null)"
