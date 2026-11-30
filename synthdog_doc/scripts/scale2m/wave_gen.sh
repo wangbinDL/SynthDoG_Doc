@@ -6,8 +6,8 @@
 # usage: wave_gen.sh <wave> <first job index> [phase 1|2|all] [per-kind counts, e.g. paper=83,exam=72,...]
 # A wave prepared by wave_roll.py (<wave>/_ranges.json) generates its job index ranges and edits its whole cut news pool
 # (first index / counts are then ignored). env: RUN (log dir name, default rehearsal), ASSET (photo pool dir), LANGS
-# (default all 20; a lane of the full run passes its own), NPROC (pack / news processes, default 4: the languages are
-# dealt round-robin), NEWS_NPROC (news editing processes, default 2: languages balanced by their cut news pool, the
+# (default all 20; a lane of the full run passes its own), NPROC (pack / news-photo processes, default 5: languages dealt
+# by their work, longest first), NEWS_NPROC (news editing processes, default 2: languages balanced by their cut news pool, the
 # largest first), SOL_CAP / DS_CAP / NEWS_CAP (in flight per route and process, default 24 / 64 / 48: alone a lane's
 # phase 1 holds 4 x 24 + 2 x 48 = 192 per Sol route, the routes' cap; lanes sharing them scale down, llm._share_watch).
 # Every step resumes (finished items are skipped), so the script can be rerun after a kill.
