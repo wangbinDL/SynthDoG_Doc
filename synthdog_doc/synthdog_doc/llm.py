@@ -153,7 +153,9 @@ def is_claude(model):
 POOLS = {"sol": ["Midtrain-gpt-6.1-sol", "gpt-6.1-sol-midstemuyufan", "gpt-6.1-sol:mindracode-azure-eastus2",
                  "gpt-6.1-sol-chenyuyang-zaoti"],
          "deepseek": ["deepseek-v4.1-flash-zaoti"]}
-POOL_MAX_SECS = {"sol": 300, "deepseek": 600}   # whole-request limit (timeout= only bounds the gap between bytes)
+POOL_MAX_SECS = {"sol": 300, "deepseek": 600}
+POOL_429_WAITS = 30   # capacity 429s waited out per request before they count as retries (2M lanes: per-route token
+                      # rate limit 1M tokens / 60 s; with retries counted, a10 lost 185 packs)   # whole-request limit (timeout= only bounds the gap between bytes)
 _POOL = {}   # pool -> [Condition, {route: [in flight, cap, cooldown until]}]
 # Azure content-filter refusals (prompt or image): another route of the pool may not filter, so they are retried there
 _FILTERED = re.compile(r"content manag|content.{0,40}not allowed|content filter|responsibleai", re.I | re.S)
@@ -225,9 +227,10 @@ def _call_pool(pool, prompt, images, system, max_tokens, effort, key, timeout, r
     refusals are retried on another route; a capacity 429 also rests that route for 20 s."""
     k, base = key_and_base(key)
     last, tried = None, []
-    for attempt in range(max(retries, 1)):
+    attempt = waits = 0
+    while attempt < max(retries, 1):
         route = _acquire(pool, avoid=tried[-1:])
-        cooldown = 0.0
+        cooldown, capacity = 0.0, False
         try:
             if is_claude(route):
                 text, meta = _claude(base, k, route, prompt, images, system, max_tokens, effort, timeout, temperature)
@@ -239,8 +242,9 @@ def _call_pool(pool, prompt, images, system, max_tokens, effort, key, timeout, r
         except urllib.error.HTTPError as e:
             body = e.read().decode("utf-8", "replace")[:400]
             last = f"HTTP {e.code} on {route}: {body}"
-            if e.code == 429:
-                cooldown = 20.0
+            if e.code == 429:              # "capacity limit ... 1000000 tokens per 60 seconds. Please retry after N
+                m = re.search(r"retry after (\d+)", body)           # seconds": that route rests N s (this process)
+                cooldown, capacity = (float(m.group(1)) + 1 if m else 20.0), True
             elif e.code in (401, 403, 404) or (e.code == 400 and not _FILTERED.search(body)):
                 raise RuntimeError(f"pool:{pool} failed: {last}") from None
         except Exception as e:  # noqa: BLE001
@@ -248,6 +252,11 @@ def _call_pool(pool, prompt, images, system, max_tokens, effort, key, timeout, r
         finally:
             _release(pool, route, cooldown)
         tried.append(route)
+        if capacity and waits < POOL_429_WAITS:   # a token-rate 429 is the route resting, not a failure: another route
+            waits += 1                            # (or this one after its rest) takes the request, no retry counted
+            time.sleep(0.5 + random.random())
+            continue
+        attempt += 1
         time.sleep(min(30, 2 * 2 ** attempt + random.random() * 2))
     raise RuntimeError(f"pool:{pool} failed: {last}")
 
