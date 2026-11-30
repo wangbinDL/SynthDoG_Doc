@@ -43,6 +43,12 @@ def main():
         if led.get(k):
             block[k] = led[k]
     miss = [c for c in v.get("missing_chunks") or [] if c.startswith(a.wave)]
+    # a chunk the plan left without content (supply ran out: no document units, no stories, b12 report__vi__c14) has
+    # nothing to render; it is a shortfall the page coverage below judges (its pages stay planned), not a lost render
+    void = {c["tag"] for c in plan if not c.get("units") and not c.get("stories")}
+    if any(c[len(a.wave):] in void for c in miss):
+        warn["chunks_planned_empty"] = [c for c in miss if c[len(a.wave):] in void][:20]
+    miss = [c for c in miss if c[len(a.wave):] not in void]
     if miss:
         block["empty_chunks"] = miss[:20]
     want = Counter()

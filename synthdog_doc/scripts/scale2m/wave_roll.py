@@ -44,8 +44,9 @@ PHOTO_SIDE = {"ppt": "ppt_photos", "lesson": "lesson_photos", "feature": "featur
 MAX_ROLLS = 2
 FACTOR = 1.5          # supply vs what a wave prints
 OFFER_MARGIN = 1.15   # supply vs what the plan offers (finalize of the next wave still drops a few)
-MIN_YIELD = 0.85      # usable share assumed at least for packs / book docs (w02's exams were cut by the old
-                      # whole-exam rule: 46 %)
+MIN_YIELD = 0.6       # usable share assumed at least for packs / book docs (w02's exams were cut by the old
+                      # whole-exam rule: 46 %); 0.85 until b12: vi reports kept ~70 % (formulaic highlight lines near
+                      # earlier ones), so the vi report supply fell short wave after wave and left a chunk empty
 ROLL_BASE = 10_000_000
 LANGS = "en,zh-Hans,hi,es,ar,fr,bn,pt,id,ur,ru,de,ja,vi,ko,zh-Hant,tr,fa,th,it"
 
