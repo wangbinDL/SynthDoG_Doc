@@ -80,40 +80,11 @@ waitall() {
   return $bad
 }
 
-if [ "$PHASE" = 1 ] || [ "$PHASE" = all ]; then
-  pids=()
-  for g in "${!LGROUPS[@]}"; do
-    $PY -u scripts/content/gen_packs.py --out $C --seeds $ROOT/library/seeds --langs "${LGROUPS[$g]}" "${GEN_ARGS[@]}" \
-        --sol-cap ${SOL_CAP:-$((96 / NPROC))} --ds-cap ${DS_CAP:-$((256 / NPROC))} >> $LOGD/packs_$g.log 2>&1 &
-    pids+=($!)
-  done
-  for g in "${!NGROUPS[@]}"; do
-    $PY -u scripts/content/news_edit.py --pool $C/news_pool --out $C --langs "${NGROUPS[$g]}" --n $NEWS_N --batch 8 \
-        --cap ${NEWS_CAP:-48} >> $LOGD/news_$g.log 2>&1 &
-    pids+=($!)
-  done
-  echo "pack groups ${LGROUPS[*]} | news groups ${NGROUPS[*]}"
-  echo "phase 1 pids ${pids[*]}"
-  waitall "${pids[@]}"; ok=$?
-  echo "PHASE1_DONE $(date)"; grep -h "GEN_PACKS_DONE\|NEWS_EDIT_DONE" $LOGD/packs_*.log $LOGD/news_*.log
-  $PY scripts/scale2m/gen_check.py --content $C --phase 1 --langs $LANGS || exit 4
-  [ $ok = 0 ] || exit 4
-fi
-
-if [ "$PHASE" = 2 ] || [ "$PHASE" = all ]; then
-  pids=()
-  for k in paper report; do
-    $PY -u -m synthdog_doc.pack_enrich --kind $k --content $C --langs $LANGS --cap 24 --workers 96 \
-        >> $LOGD/enrich_$k.log 2>&1 &
-    pids+=($!)
-  done
-  # photos: one call per item, so a process is CPU-bound (GIL) long before the routes are: news (~30k items a wave) on
-  # 4 processes by language; per route 4 x 24 (news) + 3 x 16 + 2 x 24 (enrichment) = 192
-  for k in feature lesson; do
-    $PY -u -m synthdog_doc.photo_assign --kind $k --strict --content $C --langs $LANGS --cap 16 --workers 64 \
-        >> $LOGD/photos_$k.log 2>&1 &
-    pids+=($!)
-  done
+# news photos start as soon as the news editing is done (packs may still be generating: they are independent), so the
+# photo tail no longer waits for the slowest pack process; per route: packs 96 + news photos 96, later enrichment 48 +
+# feature / lesson / ppt photos 48 + news photos 96 = 192
+NPH=()
+start_news_photos() {
   NW=$($PY -c "
 import json, sys
 from pathlib import Path
@@ -142,13 +113,53 @@ print(json.dumps({lg: todo(lg) for lg in langs}))" "$C" "$LANGS")
     $PY -u -m synthdog_doc.photo_assign --kind news --strict --content $C --langs "${PGROUPS[$g]}" --cap $((96 / NPROC)) \
         --workers $((384 / NPROC)) \
         >> $LOGD/photos_news_$g.log 2>&1 &
+    NPH+=($!)
+  done
+  echo "news photo groups ${PGROUPS[*]} | pids ${NPH[*]} $(date +%T)"
+}
+stop_news_photos() { [ ${#NPH[@]} -gt 0 ] && kill "${NPH[@]}" 2>/dev/null; wait "${NPH[@]}" 2>/dev/null; NPH=(); }
+
+if [ "$PHASE" = 1 ] || [ "$PHASE" = all ]; then
+  ppids=(); npids=()
+  for g in "${!LGROUPS[@]}"; do
+    $PY -u scripts/content/gen_packs.py --out $C --seeds $ROOT/library/seeds --langs "${LGROUPS[$g]}" "${GEN_ARGS[@]}" \
+        --sol-cap ${SOL_CAP:-$((96 / NPROC))} --ds-cap ${DS_CAP:-$((256 / NPROC))} >> $LOGD/packs_$g.log 2>&1 &
+    ppids+=($!)
+  done
+  for g in "${!NGROUPS[@]}"; do
+    $PY -u scripts/content/news_edit.py --pool $C/news_pool --out $C --langs "${NGROUPS[$g]}" --n $NEWS_N --batch 8 \
+        --cap ${NEWS_CAP:-48} >> $LOGD/news_$g.log 2>&1 &
+    npids+=($!)
+  done
+  echo "pack groups ${LGROUPS[*]} | news groups ${NGROUPS[*]}"
+  echo "phase 1 pids ${ppids[*]} ${npids[*]}"
+  waitall "${npids[@]}"; nok=$?
+  echo "NEWS_EDIT_ALL_DONE $(date)"
+  if [ "$PHASE" = all ] && [ $nok = 0 ]; then start_news_photos; fi
+  waitall "${ppids[@]}"; pok=$?
+  echo "PHASE1_DONE $(date)"; grep -h "GEN_PACKS_DONE\|NEWS_EDIT_DONE" $LOGD/packs_*.log $LOGD/news_*.log
+  $PY scripts/scale2m/gen_check.py --content $C --phase 1 --langs $LANGS || { stop_news_photos; exit 4; }
+  [ $nok = 0 ] && [ $pok = 0 ] || { stop_news_photos; exit 4; }
+fi
+
+if [ "$PHASE" = 2 ] || [ "$PHASE" = all ]; then
+  pids=()
+  for k in paper report; do
+    $PY -u -m synthdog_doc.pack_enrich --kind $k --content $C --langs $LANGS --cap 24 --workers 96 \
+        >> $LOGD/enrich_$k.log 2>&1 &
     pids+=($!)
   done
+  for k in feature lesson; do
+    $PY -u -m synthdog_doc.photo_assign --kind $k --strict --content $C --langs $LANGS --cap 16 --workers 64 \
+        >> $LOGD/photos_$k.log 2>&1 &
+    pids+=($!)
+  done
+  [ ${#NPH[@]} -gt 0 ] || start_news_photos       # phase 2 alone (or the news editing failed before)
   $PY -u -m synthdog_doc.photo_assign --kind ppt --content $C --langs $LANGS --cap 16 --workers 64 \
       >> $LOGD/photos_ppt.log 2>&1 &
   pids+=($!)
-  echo "phase 2 pids ${pids[*]}"
-  waitall "${pids[@]}"; ok=$?
+  echo "phase 2 pids ${pids[*]} + news photos ${NPH[*]}"
+  waitall "${pids[@]}" "${NPH[@]}"; ok=$?
   echo "PHASE2_DONE $(date)"; tail -qn 1 $LOGD/enrich_*.log $LOGD/photos_*.log
   $PY scripts/scale2m/gen_check.py --content $C --phase 2 --langs $LANGS || exit 5
   [ $ok = 0 ] || exit 5
