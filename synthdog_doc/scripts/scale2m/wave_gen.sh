@@ -118,8 +118,25 @@ if [ "$PHASE" = 2 ] || [ "$PHASE" = all ]; then
 import json, sys
 from pathlib import Path
 c, langs = Path(sys.argv[1]), sys.argv[2].split(',')
-print(json.dumps({lg: sum(1 for _ in open(c / lg / 'news.jsonl', encoding='utf-8')) if (c / lg / 'news.jsonl').exists() else 0
-                  for lg in langs}))" "$C" "$LANGS")
+def todo(lg):   # stories photo_assign will work on: news, without a photo row yet (non-news rows are most of zh-Hans)
+    f, p = c / lg / 'news.jsonl', c / lg / 'news_photos.jsonl'
+    if not f.exists():
+        return 0
+    have = set()
+    for x in open(p, encoding='utf-8') if p.exists() else []:
+        try:
+            have.add(json.loads(x)['_idx'])
+        except ValueError:
+            pass
+    n = 0
+    for x in open(f, encoding='utf-8'):
+        try:
+            d = json.loads(x)
+        except ValueError:
+            continue
+        n += d.get('is_news', True) is not False and d.get('_idx') not in have
+    return n
+print(json.dumps({lg: todo(lg) for lg in langs}))" "$C" "$LANGS")
   mapfile -t PGROUPS < <(balance "$NW" $NPROC)
   for g in "${!PGROUPS[@]}"; do
     $PY -u -m synthdog_doc.photo_assign --kind news --strict --content $C --langs "${PGROUPS[$g]}" --cap $((96 / NPROC)) \
