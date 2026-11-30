@@ -159,6 +159,9 @@ POOL_429_WAITS = 30   # capacity 429s waited out per request before they count a
 _POOL = {}   # pool -> [Condition, {route: [in flight, cap, cooldown until]}]
 # Azure content-filter refusals (prompt or image): another route of the pool may not filter, so they are retried there
 _FILTERED = re.compile(r"content manag|content.{0,40}not allowed|content filter|responsibleai", re.I | re.S)
+# HTTP 400s that are not about the request: the gateway gave up reading a body that arrived too slowly (b16 / a17,
+# 2026-12-01 night: 24 and 15 a wave, failed for good until then) -- another route takes the request
+_TRANSIENT_400 = re.compile(r"request body timed out|arriving too slowly", re.I)
 
 
 # Capacity sharing between the lanes of the 2M run (scale2m/run_waves.sh): a lane that generates keeps a marker file
@@ -224,7 +227,8 @@ def _release(pool, route, cooldown=0.0):
 
 def _call_pool(pool, prompt, images, system, max_tokens, effort, key, timeout, retries, temperature, json_mode):
     """One request on the least loaded route of a pool. HTTP 503 / connection errors / timeouts and Azure content-filter
-    refusals are retried on another route; a capacity 429 also rests that route for 20 s."""
+    refusals (and a body the gateway timed out reading) are retried on another route; a capacity 429 also rests that
+    route for 20 s."""
     k, base = key_and_base(key)
     last, tried = None, []
     attempt = waits = 0
@@ -245,7 +249,7 @@ def _call_pool(pool, prompt, images, system, max_tokens, effort, key, timeout, r
             if e.code == 429:              # "capacity limit ... 1000000 tokens per 60 seconds. Please retry after N
                 m = re.search(r"retry after (\d+)", body)           # seconds": that route rests N s (this process)
                 cooldown, capacity = (float(m.group(1)) + 1 if m else 20.0), True
-            elif e.code in (401, 403, 404) or (e.code == 400 and not _FILTERED.search(body)):
+            elif e.code in (401, 403, 404) or (e.code == 400 and not _FILTERED.search(body) and not _TRANSIENT_400.search(body)):
                 raise RuntimeError(f"pool:{pool} failed: {last}") from None
         except Exception as e:  # noqa: BLE001
             last = f"{route}: {e!r}"
