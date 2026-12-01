@@ -101,6 +101,114 @@ def scores_of(rec):
     return out
 
 
+def quant_section(ev_dir, assets, man, book_lq):
+    """Measurements of the review's main findings (eval_quantify.py, eval_bookcheck.py), with example crops copied to
+    <assets>/q/. Empty when the measurements are missing."""
+    qf, bf = ev_dir / "quantify" / "quantify.json", ev_dir / "bookcheck" / "bookcheck.json"
+    if not qf.exists():
+        return ""
+    q = json.loads(qf.read_text(encoding="utf-8"))
+    bc = json.loads(bf.read_text(encoding="utf-8"))["langs"] if bf.exists() else {}
+    qd = assets / "q"
+    qd.mkdir(exist_ok=True)
+
+    def shot(kind, name_part):
+        for x in q["line_examples"].get(kind) or []:
+            if name_part in x["file"]:
+                src = Path(x["file"])
+                if src.exists():
+                    (qd / src.name).write_bytes(src.read_bytes())
+                    return (f'<figure class="qx"><img src="p2/final2m/q/{e(src.name)}" alt=""><figcaption>'
+                            f'{e(LANG_ZH.get(x["lang"], x["lang"]))} · {e(TYPE_ZH.get(x["type"], x["type"]))} · '
+                            f'{e(x["wave"])}<br>这一“行”的标注：<code>{e(x["text"][:200])}</code></figcaption></figure>')
+        return ""
+    lib = q.get("library") or {}
+    lt = man["pages_by_lang_type"]
+    rows = []
+    for lg in sorted(LANGS, key=lambda x: -((bc.get(x) or {}).get("garbled") or (lib.get(x) or {}).get("share", {}).get("broken", 0))):
+        v, b = lib.get(lg) or {}, bc.get(lg) or {}
+        sh = v.get("share") or {}
+        kinds = ", ".join(f"{MARK_ZH.get(k, k)} {100 * s:.0f}%" for k, s in sorted(sh.items(), key=lambda x: -x[1])
+                          if k not in ("broken", "split_words") and s >= 0.005) or "—"
+        g = b.get("garbled")
+        ci = b.get("garbled_ci95") or [None, None]
+        est = f"约 {round(g * lt.get(f'{lg}|book', 0)):,}" if g is not None else "—"
+        rows.append(f"<tr><td>{e(LANG_ZH[lg])}（{lg}）</td><td class=n>{v.get('docs', 0):,}</td>"
+                    f"<td class=n{heat_n(sh.get('broken', 0), 0, 0.3)}>{100 * sh.get('broken', 0):.1f}%</td><td>{e(kinds)}</td>"
+                    f"<td class=n{heat_n(g, 0, 0.5)}>{'—' if g is None else f'{100 * g:.0f}%'}"
+                    f"{'' if ci[0] is None else f' <span class=note>（{100 * ci[0]:.0f}–{100 * ci[1]:.0f}%）</span>'}</td>"
+                    f"<td class=n>{'—' if not b else f'{100 * b.get('garbled_or_minor', 0):.0f}%'}</td>"
+                    f"<td class=n{heat(book_lq.get(lg))}>{f2(book_lq.get(lg))}</td>"
+                    f"<td class=n>{lt.get(f'{lg}|book', 0):,}</td><td class=n>{est}</td></tr>")
+    li = q["lines"]
+    al = li["all"]
+    lrows = []
+    for lg in sorted(LANGS, key=lambda x: -li.get(f"lang|{x}", {}).get("merged", 0) / max(1, li.get(f"lang|{x}", {}).get("lines", 1))):
+        c = li.get(f"lang|{lg}") or {}
+        if not c:
+            continue
+        s = c["merged"] / max(1, c["lines"])
+        lrows.append(f"<tr><td>{e(LANG_ZH[lg])}（{lg}）</td><td class=n>{c['lines']:,}</td>"
+                     f"<td class=n{heat_n(s, 0, 0.15)}>{100 * s:.1f}%</td>"
+                     f"<td class=n>{100 * c['pages_merged'] / max(1, c['pages']):.0f}%</td>"
+                     f"<td class=n>{100 * c['merged_hyphen'] / max(1, c['merged']):.0f}%</td></tr>")
+    trows = "".join(f"<tr><td>{e(TYPE_ZH[t])}</td><td class=n>{100 * li[f'type|{t}']['merged'] / max(1, li[f'type|{t}']['lines']):.1f}%</td>"
+                    f"<td class=n>{li[f'type|{t}']['pages_invisible']} / {li[f'type|{t}']['pages']}</td></tr>"
+                    for t in TYPES if f"type|{t}" in li)
+    ppt = li.get("type|ppt") or {}
+    bnote = ""
+    evid = ""
+    if bc:
+        n = next(iter(bc.values()))["n"]
+        bnote = (f"LLM 抽检：每种语言从已印的书籍文档里随机抽 {n} 篇，各取约 2,500 字的连续段落，由 GPT-6.1 Sol 判“正常 / 小瑕疵 / 系统性损坏”"
+                 "（括号内为 95% 置信区间）。")
+        recs = [json.loads(x) for x in open(bf.with_suffix(".jsonl"), encoding="utf-8")]
+        items = []
+        for lg in sorted(bc, key=lambda x: -bc[x]["garbled"]):
+            ex = [r for r in recs if r["lang"] == lg and r["verdict"] == "garbled"][:2]
+            if ex:
+                items.append(f"<li><b>{e(LANG_ZH.get(lg, lg))}</b>：" + "；".join(
+                    f"<span class=pill>{e('、'.join((r.get('damage') or [])[:2]))}</span>{e(str(r.get('evidence'))[:260])}"
+                    for r in ex) + "</li>")
+        evid = (f"<details><summary>每种语言 2 条抽检证据（Sol 给出的原文引文 → 应为）</summary><ul class=ex>{''.join(items)}</ul>"
+                "</details>")
+    return f"""<div id="quant">
+<h3>专项量化：评审发现的问题有多普遍</h3>
+<div class="card"><p><b>一句话</b>：三个模型指出的问题里，有两类是<b>系统性</b>的、值得在用数据前处理——
+① 部分语言的<b>书籍正文本身是坏的</b>（来自真实 PDF 的文字提取出错，页面就照着错字印出来、标注也是错字）；
+② 西文等 8 种语言里，<b>行级标注会把断词换行的两行并成一行</b>（块级标注是对的）。第三类 PPT 文字看不见的情况很少。下面是在 worker 上实测的比例。</p></div>
+<h4>① 书籍正文损坏（按语言）</h4>
+<p class="note">书籍是唯一直接印真实 PDF 抽取文本的类型（其余类型的正文由模型写或改写）。“标记扫描”对本次实际切用的全部书籍文档做字符级检查：
+印地 / 孟加拉元音符号排到辅音前面（印出来带虚线圈）、阿拉伯文字反序或用了“表现形式”码位、泰文 สระอำ 被拆开、韩文词间无空格或散落字母、
+乱码与替换符等；它只认得这些特定痕迹，是<b>下限</b>（例如乌尔都语的 OCR 词语沙拉它看不出来）。{bnote}
+“估计受影响书籍页”= 抽检损坏比例 × 该语言书籍页数，按文档比例粗估。</p>
+<div class="scroll"><table class="t"><tr><th>语言</th><th>已印书籍文档</th><th>标记扫描命中</th><th>主要痕迹</th><th>LLM 抽检：系统性损坏</th><th>损坏 + 小瑕疵</th><th>评审“语言质量”（书籍页）</th><th>书籍页数</th><th>估计受影响书籍页</th></tr>{''.join(rows)}</table></div>
+<p class="note">怎么读：阿拉伯 / 乌尔都 / 孟加拉 / 泰 / 波斯 / 印地 / 韩语的书籍正文几乎都有系统性损坏（错拆连写字母、OCR 造出的假词、泰文元音拆开、韩文词内空格等），
+页面上就印着这些错字。简繁中文和日文主要是原 PDF 每个行尾留下的一个空格落在词中间（“审计程 序”）：页面上有这道空隙、标注里也有这个空格，图文一致，但不像真实排版；
+三个评审模型基本没注意到这一点。西文等语言多是软连字符残留、词粘连、网页杂文。所有这些情况<b>图和标注是一致的</b>（照抽取文本原样印），问题在文字本身。</p>
+{evid}
+<h4>② 行级标注跨行合并（按语言）</h4>
+<p class="note">抽 {q['pages_scanned']:,} 页（6 个抽样批次 × 每个语言 × 类型 1 个分片 × 20 页）、{al['lines']:,} 个标注行。
+一个标注行的框高于同一文本块行高中位数的 1.7 倍，就是“一条标注盖住了好几行印刷文字”。共 {al['merged']:,} 行（{100 * al['merged'] / max(1, al['lines']):.1f}%），
+出现在 {100 * al['pages_merged'] / max(1, al['pages']):.0f}% 的页面上。<b>原因</b>：引擎按“竖直方向重叠”把单词框归成行；一个被断词换行拆到两行的单词只有一个框、横跨两行，
+于是两行（连锁时多行）被并成一行，文字里也没有印出来的连字符（如印的是“en sa- / chant”，标注成一行“… en sachant …”）；另有一处软连字符拆分会选错断点
+（印“ge-nitore”，标注“geni-tore”）。<b>块级的文字和框是对的</b>，只影响逐行粒度的训练 / 评测。</p>
+<div class="grid g2"><div class="scroll"><table class="t"><tr><th>语言</th><th>标注行</th><th>合并行占比</th><th>含合并行的页</th><th>合并行里带“词内连字符”</th></tr>{''.join(lrows)}</table></div>
+<div><div class="scroll"><table class="t"><tr><th>类型</th><th>合并行占比</th><th>有“看不见的标注行”的页（抽样）</th></tr>{trows}</table></div>
+<div class="qxs">{shot('merged', 'book__fr__v7__c11-d002_p02')}{shot('merged', 'magazine__en__v7__c03-d007_p02')}</div></div></div>
+<h4>③ 标注了、但页面上看不见的文字</h4>
+<p class="note">标注行范围内几乎没有墨迹（灰度 p99 − p1 &lt; 12）：{al['invisible']} 行、{al['pages_invisible']} 页；其中 PPT {ppt.get('pages_invisible', 0)} 页（抽样 PPT 页的
+{100 * ppt.get('pages_invisible', 0) / max(1, ppt.get('pages', 1)):.1f}%），其他类型合计 {al['pages_invisible'] - ppt.get('pages_invisible', 0)} 页。成因：白字落在白色区域、要点文字被幻灯片溢出裁掉或压在页脚下。
+文字互相压叠（框重叠扫描）抽查的例子都是框挨着或透视变形，没有发现真实压字。</p>
+<div class="qxs">{shot('invisible', 'ppt__es__v7__c07-d002_p03')}{shot('invisible', 'ppt__hi__v7__c12-d001_p03')}</div>
+</div>"""
+
+
+MARK_ZH = {"mark_first": "元音符号在前", "presentation": "表现形式码位", "rtl_visual": "反序存储", "thai_broken": "สระอำ 拆开",
+           "ko_nospace": "无词间空格", "ko_jamo": "散落字母", "spaced_cjk": "字间空格", "wrong_script": "旧字体编码",
+           "garbage": "替换符 / 私用区", "mojibake": "乱码"}
+
+
 def build(a):
     portal = Path(a.portal)
     assets = portal / "p2" / "final2m"
@@ -274,6 +382,8 @@ def build(a):
                         f"<td class=note>{e(', '.join(x for x in w['gate_warn'] if x.startswith('language') or x.startswith('chunks')) or '—')}</td></tr>"
                         for w in man["waves"])
     la, lb = man["lanes"]["fullA"], man["lanes"]["fullB"]
+    book_lq = {lg: dim_mean(lambda s, lg=lg: s["lang"] == lg and s["type"] == "book", None, "language_quality") for lg in LANGS}
+    quant_html = quant_section(Path(a.eval), assets, man, book_lq)
     ccg_html = ""
     if a.ccg and (Path(a.ccg) / "summary.html").exists():
         ccg_html = (Path(a.ccg) / "summary.html").read_text(encoding="utf-8")
@@ -290,7 +400,7 @@ def build(a):
 <div class="kpi"><b>0</b>真实评测集长段落命中</div>
 <div class="kpi"><b>{f2(dim_mean(alls))}</b>三模型评审均分（1–5，{len(samples)} 页 × {len(judges)} 个模型）</div>
 </div>
-<div class="toc card"><b>目录：</b><a href="#dist">规模分布</a> · <a href="#eval">三模型评估</a> · <a href="#browse">样本浏览</a> ·
+<div class="toc card"><b>目录：</b><a href="#dist">规模分布</a> · <a href="#eval">三模型评估</a> · <a href="#quant">专项量化</a> · <a href="#browse">样本浏览</a> ·
 <a href="#prod">生产记录</a> · <a href="#use">数据位置与用法</a></div>
 
 <section id="dist"><h2>规模分布（剔除后，页）</h2>
@@ -317,6 +427,7 @@ def build(a):
 <div class="scroll"><table class="t"><tr><th>类型</th><th>多样性（1–5）</th><th>估计的不同模板数（3 页中）</th><th>三批之间的质量变化（计数）</th><th>判“变差”占比</th></tr>{''.join(div_rows)}</table></div>
 <h3>主要问题（major / blocker 计数，三模型合计）</h3>
 <div class="scroll"><table class="t"><tr><th>类型</th>{''.join(f'<th>{e(DIM_ZH[d])}</th>' for d in DIMS)}<th>例子（点“看样张”打开那一页）</th></tr>{''.join(flaw_rows)}</table></div>
+{quant_html}
 <h3>评审模型之间的一致性</h3>
 <div class="scroll"><table class="t"><tr><th rowspan=2>维度</th>{agree_head}</tr><tr>{agree_sub}</tr>{''.join(agree_rows)}</table></div>
 <p class="note">相关系数为逐页 Pearson；平均分差为同一页两模型分数之差的绝对值均值。相关低说明各模型看的侧重点不同，结论以三模型平均和共同指出的问题为准。</p>
@@ -399,6 +510,12 @@ ul.ex{margin:0;padding-left:16px;font-size:12.5px}
 .jcard{border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin-bottom:10px}
 .jcard h4{margin:0 0 4px;font-size:14px}
 .jcard ul{margin:4px 0 0;padding-left:16px}
+.qxs{display:flex;flex-wrap:wrap;gap:10px;margin-top:10px}
+.qx{margin:0;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:6px;max-width:100%}
+.qx img{display:block;max-width:100%;max-height:150px;background:#fff;border:1px solid var(--line)}
+.qx figcaption{font-size:12px;color:var(--muted);margin-top:4px;max-width:520px}
+.qx code{overflow-wrap:anywhere;word-break:break-all;white-space:normal}
+h4{margin:16px 0 6px}
 .legend span{display:inline-block;margin:0 8px 2px 0;font-size:11.5px}
 .legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:3px;vertical-align:-1px}
 """

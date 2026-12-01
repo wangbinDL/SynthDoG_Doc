@@ -13,7 +13,7 @@ from pathlib import Path
 
 D = Path("/data/synthdog-doc")
 PAGES = [("p2.html", "第二阶段总览"), ("languages.html", "语言扩展"), ("datapool.html", "数据池"),
-         ("train.html", "训练数据"), ("noreuse.html", "不复用内容库"), ("benchmark.html", "模型评测"),
+         ("train.html", "训练数据"), ("noreuse.html", "不复用内容库"), ("final2m.html", "2M 数据集"), ("benchmark.html", "模型评测"),
          ("evalset.html", "真实评测集"), ("production.html", "批量生产")]
 TYPE_ZH = {"ppt": "PPT", "exam": "试卷", "paper_single": "单栏论文", "paper_double": "双栏论文", "newspaper": "报纸",
            "magazine": "杂志", "book": "书籍", "textbook": "教材", "report": "研报"}
@@ -702,6 +702,13 @@ def build_p2(portal):
         return json.loads(path.read_text()) if path.exists() else None
     nv = load(D / "packs-1129/results/verify_v2.json") or {}
     no = load(D / "packs-1129/results/reuse_prod200k_111.json") or {}
+    man = load(D / "scale-2m/dataset/manifest.json")              # the 2M run (final2m.html, build_final_portal.py)
+    fst = load(portal / "p2/final2m/stats.json") or {}
+    f2m = "" if not man else (
+        f'<div class="card"><h3><a href="final2m.html">8. 2M 正式数据集</a></h3><p>20 语 × 9 类共 {man["pages_kept"]:,} 页'
+        f'（{len(man["waves"])} 批，两条车道并行约 32 小时）；内容包 / 新闻跨批重复 0，真实评测集长段落命中 0。'
+        + (f'三模型抽样评审 540 页均分 {fst["overall"]:.2f} / 5；' if fst.get("overall") else "")
+        + '已知问题：非拉丁语书籍正文来自 PDF 抽取、多有损坏，西文断词处的行级标注会并行（块级正确）。页面含样本浏览。</p></div>')
     nr = (f"每个内容包只排成一份文档、每条新闻只上一次版。10% 试点 {nv.get('pages', 0):,} 页、0 报错；段落重复率 "
           f"{(nv.get('reuse_total') or {}).get('dup_para_share', 0) * 100:.2f}%（旧做法同规模 "
           f"{(no.get('total') or {}).get('dup_para_share', 0) * 100:.1f}%），剩下的主要是版式固定文字和套话。") if nv else "进行中。"
@@ -745,6 +752,7 @@ def build_p2(portal):
 <div class="card"><h3><a href="production.html">5. 批量生产</a></h3><p>Top-20 × 每语种 1 万页 = {prod.get('pages', 0):,} 页，4 台 64 核并行（256 路并发）{(prod.get('wall_max') or 0) / 60:.0f} 分钟、0 失败、{prod.get('core_sec_per_page', '—')} 核·秒 / 页；改写模型按任务选（论文 DeepSeek-Flash，试卷与新闻 GPT-6.1-Sol）。</p></div>
 <div class="card"><h3>6. 汇总 review</h3><p>本门户即汇总；review 通过后先合并 phase2，再合并 feat/real-evalset。</p></div>
 <div class="card"><h3><a href="noreuse.html">7. 不复用内容库</a></h3><p>{nr}</p></div>
+{f2m}
 </div></section>
 """
     page(portal, "p2.html", "第二阶段总览", body)
