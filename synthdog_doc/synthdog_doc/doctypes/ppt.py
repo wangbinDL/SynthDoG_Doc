@@ -99,6 +99,8 @@ class SlidePage(Doc):
         lay = self.slide.get("layout", "bullets")
         self.has_logo = r.random() < 0.35 and lay not in ("title", "section", "closing", "quote")
         self.title_color = "#ffffff" if th in ("banner", "dark") else (pal[0] if r.random() < 0.7 else "#222")
+        if th == "banner" and lay in ("title", "section", "closing"):   # title below the band, on the white page
+            self.title_color = pal[0]                                     # (white was invisible; the photo title sets its own)
         cw = W - 2 * mx
         ch = H - content_top - self.u(10)
         fn = getattr(self, f"l_{lay}", self.l_bullets)

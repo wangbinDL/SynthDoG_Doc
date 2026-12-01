@@ -93,11 +93,16 @@ def main():
     ap.add_argument("--slack", type=float, default=1.3, help="document units per shard: budget / pages_per_doc x slack")
     ap.add_argument("--seed", type=int, default=1129)
     ap.add_argument("--exclude-ledger", default=None, help="JSON {lang: {kind: [pids]}, news: {lang: [ids]}} already used")
+    ap.add_argument("--pages-by-lang", default=None, help="JSON {lang: pages}: per-language pages (overrides --pages)")
+    ap.add_argument("--slack-prose", type=float, default=None, help="document units slack of book shards (default 1.5)")
     ap.add_argument("--out", required=True)
     a = ap.parse_args()
     os.environ["SDD_CONTENT_DIR"] = a.content
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
     used = json.loads(Path(a.exclude_ledger).read_text()) if a.exclude_ledger else {}
+    pages_by = json.loads(a.pages_by_lang) if a.pages_by_lang else {}
+    if a.slack_prose:
+        SLACK_KIND["prose"] = a.slack_prose
     types = a.types.split(",")
     chunks, summary = [], defaultdict(dict)
     for lang in a.langs.split(","):
@@ -114,8 +119,9 @@ def main():
         ph = photo_counts(lang, "feature")
         # paper packs are shared by the two paper layouts: alternate
         lang_chunks = []
-        n_chunks = max(1, round(a.pages / a.chunk_pages))
-        budgets = [a.pages // n_chunks + (1 if k < a.pages % n_chunks else 0) for k in range(n_chunks)]
+        pages = int(pages_by.get(lang, a.pages))
+        n_chunks = max(1, round(pages / a.chunk_pages))
+        budgets = [pages // n_chunks + (1 if k < pages % n_chunks else 0) for k in range(n_chunks)]
         for t in types:
             kind = PACK_KIND.get(t)
             for ci, budget in enumerate(budgets):

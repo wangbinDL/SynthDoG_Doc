@@ -435,6 +435,7 @@ class ExamPage(Doc):
                          f'data-bid="{B.bid("st")}">{words_html(txt, self.lang)}</div></div>')
         top = mt
         top_from = None
+        rh_gap = 0
         head_float = None
         if self.first and ncol == 2 and self.landscape:
             head_float = f'<div class="ehead" data-place="top" data-col="0">{self.header_first()}</div>'
@@ -445,7 +446,11 @@ class ExamPage(Doc):
             rh = self.running_header()
             if r.random() < 0.5:
                 rh += B.span_text(self.iso(self.num(pg)), self.lang, "page_number", cls="rhcode")
-            zones.append(B.zone(x0, top - body_px * 1.9, cw, body_px * 1.6, f'<div class="rhrow">{rh}</div>'))
+            # auto height + the body anchored below it (never above its usual top): a running header that wraps to two
+            # lines used to overlap the first question (fixed 1.6-line zone); one-line headers keep the same layout
+            zones.append(B.zone(x0, top - body_px * 1.9, cw, 0, f'<div class="rhrow">{rh}</div>', zid="examrh",
+                                auto_h=True))
+            top_from, rh_gap = "#examrh", body_px * 0.3
         flow = [head_float] if head_float else []
         qn = 1
         if A:
@@ -489,7 +494,9 @@ class ExamPage(Doc):
                     own += 1
         bz = B.zone(x0, top, cw, H - mt - mb, "".join(flow), flow=True, cols=ncol, gap=f"{gap:.1f}px",
                     rule=("0.8px solid #555" if self.landscape and r.random() < 0.7 else None), zorder=1,
-                    top_from=top_from, gap_top=body_px * 0.8, minhead=1)
+                    top_from=top_from, gap_top=rh_gap if top_from == "#examrh" else body_px * 0.8, minhead=1)
+        if top_from == "#examrh":
+            bz = bz.replace('class="zone flow', 'data-top-atleast="1" class="zone flow', 1)
         # vertical justification: spread leftover column space over the gaps between questions
         bz = bz.replace('class="zone flow', f'data-vjustify=".qwrap" data-vjmax="{body_px * 2.2:.1f}" class="zone flow', 1)
         if self.version >= 5:

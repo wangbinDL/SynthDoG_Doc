@@ -61,7 +61,13 @@
     if (!box.children.length) return true;
     // a 1-3px horizontal overflow (inline math / last glyph of a justified line) is invisible: do not treat it
     // as "does not fit", which used to split a paragraph after 3 lines and leave the column empty
-    return bottomOf(box) <= r.bottom + 0.5 && box.scrollWidth <= box.clientWidth + Math.max(3, box.clientWidth * 0.015);
+    if (!(bottomOf(box) <= r.bottom + 0.5 && box.scrollWidth <= box.clientWidth + Math.max(3, box.clientWidth * 0.015))) return false;
+    // text cut off inside an overflow:hidden card / text box (PPT cards, textbook boxes) does not fit either: the box
+    // itself is always its zone's height, so the check above never saw it
+    for (const c of box.querySelectorAll('.card, .tbox')) {
+      if (c.scrollHeight > c.clientHeight + 1) return false;
+    }
+    return true;
   }
   function lineHeightPx(el) {
     const cs = getComputedStyle(el);
@@ -630,7 +636,9 @@
       if (z.dataset.topFrom) {
         const ref = document.querySelector(z.dataset.topFrom);
         if (ref && ref.getBoundingClientRect().height > 0) {
-          top = ref.getBoundingClientRect().bottom - pr.top + parseFloat(z.dataset.gapTop || '0');
+          const t = ref.getBoundingClientRect().bottom - pr.top + parseFloat(z.dataset.gapTop || '0');
+          // data-top-atleast: only push the zone down (a running header that wrapped), never pull it up
+          top = z.dataset.topAtleast ? Math.max(top, t) : t;
         }
       }
       if (z.dataset.bottomFrom) {
@@ -728,30 +736,71 @@
     return (w.textContent || '').replace(SHY, '');
   }
 
-  // split a hyphen-broken token into per-line pieces
+  // split a token broken across lines (automatic soft-hyphen break, or a break after a hard hyphen) into per-line
+  // pieces: one piece per line fragment of the token (getClientRects), each character assigned to the fragment that
+  // holds the centre of its own glyph box. A character's box is the LAST rect of a one-character range: a range that
+  // starts at a wrap offset also reports the end of the previous line, so its bounding box spans both lines (the old
+  // splitter tested that box and missed most breaks, which chained two printed lines into one annotated line). The
+  // printed hyphen of a soft-hyphen break is added to the piece that ends at it; a hard hyphen is in the text already.
   function brokenPieces(w, rects) {
-    const tn = w.firstChild;
-    const full = w.textContent || '';
-    if (!tn || tn.nodeType !== 3) return [[rects[0], full.replace(SHY, '')]];
-    const out = [];
-    let start = 0;
+    // one fragment per printed line: bidi runs (a number inside RTL text) give several rects on the same line
+    const frags = [];
+    for (const r of Array.from(rects)) {
+      if (r.width <= 0.5 || r.height <= 0.5) continue;
+      const same = frags.find((f) => Math.min(f.bottom, r.bottom) - Math.max(f.top, r.top) > 0.5 * Math.min(f.height, r.height));
+      if (same) {
+        const l = Math.min(same.left, r.left), t = Math.min(same.top, r.top);
+        const u = new DOMRect(l, t, Math.max(same.right, r.right) - l, Math.max(same.bottom, r.bottom) - t);
+        frags[frags.indexOf(same)] = u;
+      } else frags.push(r);
+    }
+    if (frags.length < 2) return [[w.getBoundingClientRect(), tokText(w), false]];
+    const nodes = [];
+    const walker = document.createTreeWalker(w, NodeFilter.SHOW_TEXT);
+    while (walker.nextNode()) nodes.push(walker.currentNode);
+    if (!nodes.length) return [[w.getBoundingClientRect(), tokText(w), false]];
+    const texts = frags.map(() => '');
+    const hyph = frags.map(() => false);
     const range = document.createRange();
-    let lineTop = rects[0].top, lineBottom = rects[0].bottom;
-    for (let i = 0; i < full.length; i++) {
-      if (full[i] !== '­') continue;
-      if (i + 1 >= full.length) break;
-      range.setStart(tn, i + 1); range.setEnd(tn, Math.min(full.length, i + 2));
-      const r = range.getBoundingClientRect();
-      if (r.top >= lineBottom - 0.4 * (lineBottom - lineTop)) {
-        const piece = full.slice(start, i).replace(SHY, '') + '-';
-        range.setStart(tn, start); range.setEnd(tn, i + 1);
-        out.push([range.getBoundingClientRect(), piece, true]);
-        start = i + 1; lineTop = r.top; lineBottom = r.bottom;
+    let line = 0, shySince = false, seen = false;
+    for (const tn of nodes) {
+      const s = tn.textContent || '';
+      for (let i = 0; i < s.length; i++) {
+        const cp = s.codePointAt(i);
+        const n = cp > 0xffff ? 2 : 1;
+        const ch = s.slice(i, i + n);
+        if (n === 2) i++;
+        if (ch === '\u00AD') { shySince = true; continue; }
+        if (/[\u2066-\u2069\u200E\u200F]/.test(ch)) continue;
+        range.setStart(tn, i + 1 - n); range.setEnd(tn, i + 1);
+        const cr = Array.from(range.getClientRects()).filter((r) => r.width > 0 || r.height > 0);
+        const r = cr.length ? cr[cr.length - 1] : null;
+        let k = line;
+        if (r && r.height > 0) {
+          const cy = (r.top + r.bottom) / 2;
+          let bd = Infinity;
+          frags.forEach((f, j) => {
+            const d = cy < f.top ? f.top - cy : (cy > f.bottom ? cy - f.bottom : 0);
+            if (d < bd - 0.01) { bd = d; k = j; }
+          });
+          if (k < line) k = line;                       // characters run forward through the fragments
+        }
+        if (k > line && seen && shySince) hyph[line] = true;
+        line = k;
+        texts[k] += ch;
+        shySince = false; seen = true;
       }
     }
-    range.setStart(tn, start); range.setEnd(tn, full.length);
-    out.push([range.getBoundingClientRect(), full.slice(start).replace(SHY, ''), false]);
-    return out;
+    const out = [];
+    const hw = 0.33 * (parseFloat(getComputedStyle(w).fontSize) || 0);   // the printed hyphen lies past the fragment
+    const rtl = getComputedStyle(w).direction === 'rtl';
+    frags.forEach((f, j) => {
+      const t = texts[j] + (hyph[j] ? '-' : '');
+      if (!t.length) return;
+      const r = hyph[j] ? new DOMRect(rtl ? f.left - hw : f.left, f.top, f.width + hw, f.height) : f;
+      out.push([r, t, hyph[j]]);
+    });
+    return out.length ? out : [[w.getBoundingClientRect(), tokText(w), false]];
   }
 
   function linesOf(el, pr) {
@@ -785,6 +834,7 @@
     };
     toks.forEach((w) => {
       if (w.closest('.katex') && !w.classList.contains('m')) return;
+      if (w.closest('.nogt')) return;
       const rs = w.getClientRects();
       if (!rs.length) return;
       if (rs.length === 1 || w.classList.contains('m')) {
@@ -841,9 +891,30 @@
     return c;
   }
 
+  // Tokens whose glyph box lies mostly (> 50 % of its height or width) outside an overflow-clipping container are not
+  // visible: mark them .nogt so that neither the line nor the block text annotates them (they were annotated before:
+  // bullet text cut off by a PPT card, the tail of a clipped running header).
+  SDD.hideClipped = function (page) {
+    let n = 0;
+    page.querySelectorAll('.card, .tbox, .adz, .col, .rh').forEach((c) => {
+      const cr = c.getBoundingClientRect();
+      if (cr.width < 1 || cr.height < 1) return;
+      c.querySelectorAll('.w, .m').forEach((w) => {
+        if (w.closest('.nogt')) return;
+        const r = w.getBoundingClientRect();
+        if (r.width <= 0 || r.height <= 0) return;
+        const vy = Math.min(r.bottom, cr.bottom) - Math.max(r.top, cr.top);
+        const vx = Math.min(r.right, cr.right) - Math.max(r.left, cr.left);
+        if (vy < 0.5 * r.height || vx < 0.5 * r.width) { w.classList.add('nogt'); n++; }
+      });
+    });
+    return n;
+  };
+
   SDD.extract = function () {
     const page = document.getElementById('page');
     const pr = page.getBoundingClientRect();
+    SDD.hiddenTokens = SDD.hideClipped(page);
     const blocks = [];
     const all = Array.from(page.querySelectorAll('[data-cat]'));
     all.forEach((el, domIdx) => {
@@ -925,6 +996,6 @@
     const tails = (SDD.tails || []).filter((t) => !t.isConnected && t.dataset.src && t.childNodes.length)
       .map((t) => ({ src: t.dataset.src, html: t.innerHTML, cls: t.className, cat: t.dataset.cat || 'text_block',
         tag: t.tagName.toLowerCase() }));
-    return { blocks, page: { w: pr.width, h: pr.height }, stats: { clipped_tokens: clipped, dropped: SDD.dropped, splits: SDD.splits, mathErrors: SDD.mathErrors, img_upscale: Math.round(upscale * 100) / 100, head_overflow: SDD.headOverflow || 0, head_trim: SDD.headTrim || 0, placed_src: Array.from(placedSrc), tails } };
+    return { blocks, page: { w: pr.width, h: pr.height }, stats: { clipped_tokens: clipped, hidden_tokens: SDD.hiddenTokens || 0, dropped: SDD.dropped, splits: SDD.splits, mathErrors: SDD.mathErrors, img_upscale: Math.round(upscale * 100) / 100, head_overflow: SDD.headOverflow || 0, head_trim: SDD.headTrim || 0, placed_src: Array.from(placedSrc), tails } };
   };
 })();
