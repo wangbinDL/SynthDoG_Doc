@@ -3,6 +3,7 @@
 Keys are read from ~/.config/modelproxy/keys/<name>.env (MP_KEY / MODELPROXY_API_KEY) and never printed.
 """
 import base64
+import io
 import json
 import mimetypes
 import os
@@ -14,6 +15,22 @@ from pathlib import Path
 
 MP_DIR = Path(os.environ.get("CCG_CONFIG_DIR", str(Path.home() / ".config/modelproxy")))
 OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+class TerminalResponseError(RuntimeError):
+    """A completed model outcome must not become a service retry."""
+
+
+REFUSAL_STOPS = {'refusal', 'content_filter', 'safety', 'blocked', 'blocklist',
+                 'prohibited_content', 'image_safety', 'recitation'}
+
+
+def _finish(text, stop, seen, model, usage):
+    if str(stop).lower() in REFUSAL_STOPS:
+        raise TerminalResponseError(f'model refused stop={stop}')
+    if not text.strip():
+        raise TerminalResponseError(f'empty response stop={stop}')
+    return text, {'model': seen or model, 'stop': stop, 'usage': usage}
 
 
 def _read_env(path, names):
@@ -41,8 +58,28 @@ def key_and_base(name="main"):
     return k, b.rstrip("/")
 
 
-def _img_b64(path, max_side=None):
+def _image_payload(path, max_side=None, max_bytes=None):
     data = Path(path).read_bytes()
+    info = {'source_bytes': len(data), 'transformed': False}
+    if max_side is not None or max_bytes is not None:
+        from PIL import Image
+        with Image.open(io.BytesIO(data)) as source:
+            info['source_size'] = list(source.size)
+            too_large = (max_side is not None and max(source.size) > max_side)
+            too_heavy = (max_bytes is not None and len(data) > max_bytes)
+            if too_large or too_heavy:
+                converted = source.convert('RGB')
+                if too_large:
+                    converted.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
+                for quality in (95, 90, 85, 80, 70):
+                    buffer = io.BytesIO()
+                    converted.save(buffer, format='JPEG', quality=quality, subsampling=0)
+                    data = buffer.getvalue()
+                    if max_bytes is None or len(data) <= max_bytes:
+                        break
+                if max_bytes is not None and len(data) > max_bytes:
+                    raise ValueError('image cannot fit the API byte limit without further resizing')
+                info.update(transformed=True, sent_size=list(converted.size), jpeg_quality=quality)
     # sniff the format from the bytes: file names are not reliable (and the Claude API rejects a wrong media_type)
     if data[:3] == b"\xff\xd8\xff":
         mt = "image/jpeg"
@@ -54,7 +91,13 @@ def _img_b64(path, max_side=None):
         mt = "image/gif"
     else:
         mt = mimetypes.guess_type(str(path))[0] or "image/png"
-    return mt, base64.b64encode(data).decode()
+    info.update(sent_bytes=len(data), media_type=mt)
+    return mt, base64.b64encode(data).decode(), info
+
+
+def _img_b64(path, max_side=None):
+    mt, b64, _ = _image_payload(path, max_side=max_side)
+    return mt, b64
 
 
 def _sse(resp):
@@ -100,7 +143,7 @@ def _gemini(base, k, model, prompt, images, system, max_tokens, effort, timeout,
             if ev.get("error"):
                 raise RuntimeError(f"stream error: {ev['error']}")
             if (ev.get("promptFeedback") or {}).get("blockReason"):
-                raise RuntimeError(f"empty response stop=blocked:{ev['promptFeedback']['blockReason']}")
+                raise TerminalResponseError(f"model refused stop=blocked:{ev['promptFeedback']['blockReason']}")
             for c in ev.get("candidates") or []:
                 for prt in (c.get("content") or {}).get("parts") or []:
                     if "text" in prt and not prt.get("thought"):
@@ -109,9 +152,7 @@ def _gemini(base, k, model, prompt, images, system, max_tokens, effort, timeout,
             seen = ev.get("modelVersion") or seen
             usage.update(ev.get("usageMetadata") or {})
     text = "".join(chunks)
-    if not text.strip():
-        raise RuntimeError(f"empty response stop={stop}")
-    return text, {"model": seen or model, "stop": stop, "usage": usage}
+    return _finish(text, stop, seen, model, usage)
 
 
 def gemini_model_for_key(name="mid", logical="gemini-4-argon"):
@@ -140,6 +181,8 @@ def call(model, prompt, images=(), system=None, max_tokens=8000, effort=None, ke
             if is_claude(model):
                 return _claude(base, k, model, prompt, images, system, max_tokens, effort, timeout, temperature)
             return _openai(base, k, model, prompt, images, system, max_tokens, effort, timeout, temperature)
+        except TerminalResponseError:
+            raise
         except urllib.error.HTTPError as e:
             body = e.read().decode("utf-8", "replace")[:400]
             last = f"HTTP {e.code}: {body}"
@@ -147,14 +190,20 @@ def call(model, prompt, images=(), system=None, max_tokens=8000, effort=None, ke
                 break                          # (the Gemini gateway intermittently answers a valid key with this 400)
         except Exception as e:  # noqa: BLE001
             last = repr(e)
+            if any(marker in last.lower() for marker in ('refusal', 'content_filter', 'safety', 'policy_violation')):
+                raise TerminalResponseError(last) from e
         time.sleep(min(90, 4 * 2 ** attempt + random.random() * 3))
     raise RuntimeError(f"{model} failed: {last}")
 
 
 def _claude(base, k, model, prompt, images, system, max_tokens, effort, timeout, temperature):
     content = []
+    image_preprocessing = []
     for p in images:
-        mt, b64 = _img_b64(p)
+        # Official ODB contains oversized PNGs. Preserve eligible originals;
+        # only convert images which the endpoint would reject before inference.
+        mt, b64, info = _image_payload(p, max_side=8000, max_bytes=7_500_000)
+        image_preprocessing.append(info)
         content.append({"type": "image", "source": {"type": "base64", "media_type": mt, "data": b64}})
     content.append({"type": "text", "text": prompt})
     body = {"model": model, "max_tokens": max_tokens, "stream": True,
@@ -188,9 +237,9 @@ def _claude(base, k, model, prompt, images, system, max_tokens, effort, timeout,
             elif t == "error":
                 raise RuntimeError(f"stream error: {ev.get('error')}")
     text = "".join(chunks)
-    if not text.strip():
-        raise RuntimeError(f"empty response stop={stop}")
-    return text, {"model": seen or model, "stop": stop, "usage": usage}
+    text, meta = _finish(text, stop, seen, model, usage)
+    meta['image_preprocessing'] = image_preprocessing
+    return text, meta
 
 
 def _openai(base, k, model, prompt, images, system, max_tokens, effort, timeout, temperature):
@@ -235,9 +284,7 @@ def _openai(base, k, model, prompt, images, system, max_tokens, effort, timeout,
     text = "".join(chunks)
     if effort == "think" and "</think>" in text:          # self-hosted server without a reasoning parser
         text = text.rsplit("</think>", 1)[1]
-    if not text.strip():
-        raise RuntimeError(f"empty response stop={stop}")
-    return text, {"model": seen or model, "stop": stop, "usage": usage}
+    return _finish(text, stop, seen, model, usage)
 
 
 def _fix_escapes(s):
