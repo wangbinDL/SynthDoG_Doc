@@ -246,6 +246,94 @@ MARK_ZH = {"mark_first": "元音符号在前", "presentation": "表现形式码�
            "garbage": "替换符 / 私用区", "mojibake": "乱码"}
 
 
+def _judge_means(ev_dir):
+    """Mean of the three judges per dimension, overall, book language quality per language."""
+    samples = {}
+    f = ev_dir / "samples.jsonl"
+    if f.exists():
+        for x in open(f, encoding="utf-8"):
+            d = json.loads(x)
+            samples[d["id"]] = d
+    dims, ov, book_lq = collections.defaultdict(list), [], collections.defaultdict(list)
+    for j in ("opus", "astra", "gemini"):
+        for r in load_jsonl(ev_dir / "judge" / j / "page.jsonl"):
+            sc = scores_of(r)
+            for d, v in sc.items():
+                dims[d].append(v)
+            if sc:
+                ov.append(mean(list(sc.values())))
+            s = samples.get(r["id"]) or {}
+            if s.get("type") == "book" and "language_quality" in sc:
+                book_lq[s["lang"]].append(sc["language_quality"])
+    return {d: mean(v) for d, v in dims.items()}, mean(ov), {lg: mean(v) for lg, v in book_lq.items()}
+
+
+def compare_section(v1_dir, v2_dir, man1, man2):
+    """v1 -> v2: the measured problems, book text quality per language and the judges' scores."""
+    def jl(p):
+        return json.loads(p.read_text(encoding="utf-8")) if p.exists() else None
+    q1, q2 = jl(v1_dir / "quantify" / "quantify.json"), jl(v2_dir / "quantify" / "quantify.json")
+    o1, o2 = jl(v1_dir / "overlap" / "overlap.json"), jl(v2_dir / "overlap" / "overlap.json")
+    b1, b2 = jl(v1_dir / "bookcheck" / "bookcheck.json"), jl(v2_dir / "bookcheck" / "bookcheck.json")
+    d1, ov1, bl1 = _judge_means(v1_dir)
+    d2, ov2, bl2 = _judge_means(v2_dir)
+
+    def pct(x):
+        return "—" if x is None else f"{100 * x:.1f}%"
+
+    def share(q, key, num, den):
+        c = (q or {}).get("lines", {}).get(key) or {}
+        return c[num] / c[den] if c.get(den) else None
+
+    def ov_share(o, t):
+        c = (o or {}).get("counts", {}).get(f"type|{t}") or {}
+        return c["pages_hit"] / c["pages"] if c.get("pages") else None
+
+    def garbled(b, langs=None):
+        if not b:
+            return None
+        v = [x["garbled"] for lg, x in b["langs"].items() if not langs or lg in langs]
+        return mean(v)
+    heavy = {"ar", "ur", "bn", "th", "fa", "hi", "ko", "zh-Hans", "zh-Hant", "ja"}
+    rows = [
+        ("可用页数", f"{man1['pages_kept']:,}", f"{man2['pages_kept']:,}"),
+        ("其中书籍页", f"{man1['pages_by_type']['book']:,}", f"{man2['pages_by_type']['book']:,}"),
+        ("行级标注跨行合并（占全部标注行）", pct(share(q1, "all", "merged", "lines")), pct(share(q2, "all", "merged", "lines"))),
+        ("含合并行的页", pct(share(q1, "all", "pages_merged", "pages")), pct(share(q2, "all", "pages_merged", "pages"))),
+        ("PPT 页有看不见的标注文字", pct(share(q1, "type|ppt", "pages_invisible", "pages")), pct(share(q2, "type|ppt", "pages_invisible", "pages"))),
+        ("试卷页有文字压字（多为页眉压题，框重叠扫描）", pct(ov_share(o1, "exam")), pct(ov_share(o2, "exam"))),
+        ("书籍正文系统性损坏（抽检，10 种重灾语言平均）", pct(garbled(b1, heavy)), pct(garbled(b2, heavy))),
+        ("书籍正文系统性损坏（抽检，20 种语言平均）", pct(garbled(b1)), pct(garbled(b2))),
+        ("三模型综合分", f2(ov1), f2(ov2)),
+        ("书籍页“语言质量”（三模型平均）", f2(mean(list(bl1.values()))), f2(mean(list(bl2.values())))),
+        ("“标注一致”（三模型平均）", f2(d1.get("annotation_fidelity")), f2(d2.get("annotation_fidelity"))),
+    ]
+    head = "".join(f"<tr><td>{e(k)}</td><td class=n>{e(x)}</td><td class=n><b>{e(y)}</b></td></tr>" for k, x, y in rows)
+    lrows = []
+    for lg in LANGS:
+        g1 = ((b1 or {}).get("langs", {}).get(lg) or {}).get("garbled")
+        g2 = ((b2 or {}).get("langs", {}).get(lg) or {}).get("garbled")
+        lrows.append(f"<tr><td>{e(LANG_ZH[lg])}（{lg}）</td><td class=n{heat_n(g1, 0, 1)}>{pct(g1)}</td>"
+                     f"<td class=n{heat_n(g2, 0, 1)}>{pct(g2)}</td><td class=n{heat(bl1.get(lg))}>{f2(bl1.get(lg))}</td>"
+                     f"<td class=n{heat(bl2.get(lg))}>{f2(bl2.get(lg))}</td>"
+                     f"<td class=n>{man1['pages_by_lang_type'].get(f'{lg}|book', 0):,}</td>"
+                     f"<td class=n>{man2['pages_by_lang_type'].get(f'{lg}|book', 0):,}</td></tr>")
+    drow = "".join(f"<tr><td>{e(DIM_ZH[d])}</td><td class=n{heat(d1.get(d))}>{f2(d1.get(d))}</td>"
+                   f"<td class=n{heat(d2.get(d))}>{f2(d2.get(d))}</td></tr>" for d in DIMS)
+    return f"""<section id="v1v2"><h2>v1 → v2 对比</h2>
+<div class="card"><p>v2 做了两件事：
+① <b>书籍正文换源</b>：已印的书籍文档逐篇用 Sol 判定（Gemini 抽 400 篇复核，精确率 91%），系统性损坏的全部剔除；用 FineWeb-2 网页长文补回同样页数（a26 / b26 两批）。
+② <b>修引擎后重渲染</b>：修了断词处行标注并行、PPT 文字看不见、试卷续页页眉压题三个问题；受影响的约 122 万页用原排版计划重渲染，内容不变。
+两版的抽样规则、评审模型和提示词都相同。</p></div>
+<div class="grid g2"><div class="scroll"><table class="t"><tr><th>指标</th><th>v1</th><th>v2</th></tr>{head}</table></div>
+<div class="scroll"><table class="t"><tr><th>维度（三模型平均）</th><th>v1</th><th>v2</th></tr>{drow}</table></div></div>
+<h3>书籍正文：按语言</h3>
+<div class="scroll"><table class="t"><tr><th>语言</th><th>v1 损坏（抽检）</th><th>v2 损坏（抽检）</th><th>v1 评审语言质量</th><th>v2 评审语言质量</th><th>v1 书籍页</th><th>v2 书籍页</th></tr>{''.join(lrows)}</table></div>
+<p class="note">v1 的抽检对象是 FinePDFs 书库中已印的文档；v2 的抽检对象是 a26 / b26 实际排进版面的网页长文（每种语言抽 40 篇，GPT-6.1 Sol 判定）。</p>
+</section>
+"""
+
+
 def build(a):
     portal = Path(a.portal)
     assets = portal / "p2" / a.assets
@@ -421,14 +509,24 @@ def build(a):
     la, lb = man["lanes"]["fullA"], man["lanes"]["fullB"]
     book_lq = {lg: dim_mean(lambda s, lg=lg: s["lang"] == lg and s["type"] == "book", None, "language_quality") for lg in LANGS}
     quant_html = quant_section(Path(a.eval), assets, man, book_lq)
+    RZ = {"book_text_garbled": "书籍正文系统性损坏", "photo_with_text": "配图本身带文字", "spam_book_document": "书籍正文是垃圾文档"}
+    if man.get("drop_reasons"):
+        drop_note = (f"共剔除 {man['pages_dropped']:,} 页（" + "、".join(f"{RZ.get(k, k)} {v:,}" for k, v in
+                     sorted(man["drop_reasons"].items(), key=lambda x: -x[1])) + "），已从上表扣除；书籍格的缺口由 a26 / b26 补回。")
+    else:
+        drop_note = "演练批 w01 / w02 剔除 6,192 页（配图本身带文字、或书籍正文是垃圾文档），已从上表扣除。"
+    cmp_html = ""
+    if a.compare_v1:
+        v1_eval, v1_man = a.compare_v1.split(",")
+        cmp_html = compare_section(Path(v1_eval), Path(a.eval), json.loads(Path(v1_man).read_text(encoding="utf-8")), man)
     ccg_html = ""
     if a.ccg and (Path(a.ccg) / "summary.html").exists():
         ccg_html = (Path(a.ccg) / "summary.html").read_text(encoding="utf-8")
     nav = "".join(f'<a href="{f}"{" class=\"on\"" if f == a.page else ""}>{t}</a>' for f, t in NAV)
     n_pages = sum(len(page[j]) for j in judges)
     body = f"""
-<h1>SynthDoG-Doc 2M 正式数据集</h1>
-<p class="sub">20 种语言 × 9 类文档，内容不复用、与真实评测集隔离；2026-11-30 07:37 开跑，12-01 完成。仅限内部使用。</p>
+<h1>{e(a.h1)}</h1>
+<p class="sub">{e(a.sub)}</p>
 <div class="kpis">
 <div class="kpi"><b>{man['pages_kept']:,}</b>可用页（渲染 {man['pages_rendered']:,}，剔除 {man['pages_dropped']:,}）</div>
 <div class="kpi"><b>20 × 9</b>语言 × 文档类型，每格约 {round(man['pages_kept'] / 180):,} 页</div>
@@ -440,10 +538,11 @@ def build(a):
 <div class="toc card"><b>目录：</b><a href="#dist">规模分布</a> · <a href="#eval">三模型评估</a> · <a href="#quant">专项量化</a> · <a href="#browse">样本浏览</a> ·
 <a href="#prod">生产记录</a> · <a href="#use">数据位置与用法</a></div>
 
+{cmp_html}
 <section id="dist"><h2>规模分布（剔除后，页）</h2>
 <div class="scroll"><table class="t"><tr><th>语言</th>{''.join(f'<th>{e(TYPE_ZH[t])}</th>' for t in TYPES)}<th>合计</th></tr>{''.join(mat)}</table></div>
 <p class="note">颜色越深页数越多。每格目标约 9,990 页；最少的格子是版面排不满的类型（简中双栏论文 / 杂志、泰语书籍：短文档凑不满分片页数，不是缺内容）。
-演练批 w01 / w02 剔除 6,192 页（配图本身带文字、或书籍正文是垃圾文档），已从上表扣除。</p>
+{drop_note}</p>
 </section>
 
 <section id="eval"><h2>三模型多维度评估</h2>
@@ -651,6 +750,9 @@ def main():
     ap.add_argument("--ccg", default=None, help="dir with summary.html (the CCG final review, rendered)")
     ap.add_argument("--page", default="final2m.html")
     ap.add_argument("--assets", default="final2m", help="asset dir under <portal>/p2 (v2: final2m_v2)")
+    ap.add_argument("--compare-v1", default=None, help="<v1 eval dir>,<v1 manifest.json>: add the v1 -> v2 section")
+    ap.add_argument("--h1", default="SynthDoG-Doc 2M 正式数据集")
+    ap.add_argument("--sub", default="20 种语言 × 9 类文档，内容不复用、与真实评测集隔离；2026-11-30 07:37 开跑，12-01 完成。仅限内部使用。")
     build(ap.parse_args())
 
 

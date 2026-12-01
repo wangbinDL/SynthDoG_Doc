@@ -59,7 +59,9 @@ def assemble(a):
         sel = [json.loads(x)["tag"] for x in open(V2 / w / "_plan_rerender.jsonl", encoding="utf-8") if x.strip()]
         rdir = V2 / "_render" / w
         new = {p.stem: p for p in (rdir / "shards").glob("*.parquet")} if (rdir / "shards").exists() else {}
-        missing = [t for t in sel if t not in new and not (V2 / w / "shards" / f"{t}.parquet").is_file()]
+        # an affected chunk must be re-rendered if v1 has a shard for it (w02's 4 exam chunks were empty in v1 already)
+        missing = [t for t in sel if t not in new and not (V2 / w / "shards" / f"{t}.parquet").is_file()
+                   and (root / "shards" / f"{t}.parquet").exists()]
         if missing:
             print(f"ASSEMBLE {w} REFUSED: {len(missing)} affected shards not rendered, e.g. {missing[:3]}", flush=True)
             bad += 1

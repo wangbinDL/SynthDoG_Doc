@@ -66,14 +66,23 @@ def window(paras, rng, size=2500):
     return "\n".join(out)[:size + 500]
 
 
+WAVE_CONTENT = {}   # --waves (v2): lang -> (content dir of the books-only wave, planned library _idx)
+
+
 def sample_docs(lang, upto, n, seed):
     rng = random.Random(f"{seed}|{lang}")
     keep = []
-    with open(J / "content_2m" / "library" / lang / "prose.jsonl", encoding="utf-8") as fh:
+    src = J / "content_2m" / "library" / lang / "prose.jsonl"
+    planned = None
+    if lang in WAVE_CONTENT:
+        src, planned = WAVE_CONTENT[lang][0] / lang / "prose.jsonl", WAVE_CONTENT[lang][1]
+    with open(src, encoding="utf-8") as fh:
         for i, line in enumerate(fh):
-            if i >= upto:
+            if planned is None and i >= upto:
                 break
             d = json.loads(line)
+            if planned is not None and d.get("_idx") not in planned:
+                continue
             paras = [x for s in d.get("sections") or [] for x in s.get("paras") or []]
             if paras and not spam_doc(" ".join(paras)):
                 keep.append((i, paras))
@@ -118,7 +127,16 @@ def main():
     ap.add_argument("--n", type=int, default=40)
     ap.add_argument("--seed", type=int, default=1203)
     ap.add_argument("--threads", type=int, default=96)
+    ap.add_argument("--waves", default="", help="v2: books-only waves (a26,b26): sample the documents their plans offer")
     a = ap.parse_args()
+    for w in (x for x in a.waves.split(",") if x):
+        c = J / "content_2m" / w
+        idx = {}
+        for x in open(c / "_plan.jsonl", encoding="utf-8"):
+            ch = json.loads(x)
+            idx.setdefault(ch["lang"], set()).update(u["pack_idx"] for u in ch.get("units") or [] if u.get("pack_kind") == "prose")
+        for lg, s_ in idx.items():
+            WAVE_CONTENT[lg] = (c, s_)
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     jl = out / "bookcheck.jsonl"
