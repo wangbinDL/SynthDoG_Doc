@@ -11,7 +11,7 @@ import json
 import sys
 from collections import Counter
 
-BLOCK_LANG_PAGES = 0.95      # every language prints >= 95 % of its planned pages (a supply failure below that);
+BLOCK_LANG_PAGES_DEFAULT = 0.95      # every language prints >= 95 % of its planned pages (a supply failure below that);
 WARN_LANG_PAGES = 0.98       # 95-98 % is reported (the rehearsal printed 98.7 % of the plan overall)
 BLOCK_TYPE_PAGES, WARN_TYPE_PAGES = 0.80, 0.95   # per language x document type: a language's total can pass with
                                                  # one type far short (newspaper pages without stories)
@@ -28,6 +28,8 @@ def main():
     ap.add_argument("--wave", required=True)
     ap.add_argument("--plan", required=True)
     ap.add_argument("--stats", default=None)
+    ap.add_argument("--lang-block", type=float, default=BLOCK_LANG_PAGES_DEFAULT,
+                    help="block below this share of a language's planned pages (books-only waves: 0.9)")
     a = ap.parse_args()
     v = json.loads(open(a.verify).read())
     plan = [json.loads(x) for x in open(a.plan, encoding="utf-8") if x.strip()]
@@ -55,11 +57,11 @@ def main():
     for c in plan:
         want[c["lang"]] += c["pages"]
     got = Counter((v.get("pages_by_lang") or {}).get(tag) or {})
-    short = {lg: round(got[lg] / want[lg], 4) for lg in want if got[lg] < BLOCK_LANG_PAGES * want[lg]}
+    short = {lg: round(got[lg] / want[lg], 4) for lg in want if got[lg] < a.lang_block * want[lg]}
     if short:
         block["languages_below_95pct"] = short
     low = {lg: round(got[lg] / want[lg], 4) for lg in want
-           if BLOCK_LANG_PAGES * want[lg] <= got[lg] < WARN_LANG_PAGES * want[lg]}
+           if a.lang_block * want[lg] <= got[lg] < WARN_LANG_PAGES * want[lg]}
     if low:
         warn["languages_below_98pct"] = low
     want_t, got_t = Counter(), Counter((v.get("pages_by_lang_type") or {}).get(tag) or {})

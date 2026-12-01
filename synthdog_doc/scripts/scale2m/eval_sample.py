@@ -25,7 +25,13 @@ TEXT_CATS = ("text_block", "title", "figure_caption", "table_caption", "header",
              "reference", "abstract", "page_number", "table_footnote", "equation_caption")
 
 
+ROOT_BASE = None          # --root-base: every wave under one root (the v2 dataset: scale2m_v2/<wave>)
+DROPS = set()             # --drops: (wave, name) pages not in the dataset are never sampled
+
+
 def root_of(wave):
+    if ROOT_BASE:
+        return Path(ROOT_BASE) / wave
     return J / ("scale2m_fullA" if wave.startswith("a") else "scale2m_fullB") / wave
 
 
@@ -65,7 +71,9 @@ def one(args):
     rng = random.Random(f"{seed}|{wave}|{lt}")
     t = pq.read_table(str(shard), columns=["name", "doc_type", "lang", "branch", "width", "height", "image", "odb",
                                            "markdown", "meta"])
-    rows = t.to_pylist()
+    rows = [r for r in t.to_pylist() if (wave, r["name"]) not in DROPS]
+    if not rows:
+        return None
     r = rows[rng.randrange(len(rows))]
     sid = f"{wave}__{r['name']}"
     im = Image.open(io.BytesIO(r["image"])).convert("RGB")
@@ -107,7 +115,15 @@ def main():
     ap.add_argument("--waves", default="a07,a16,a25,b07,b16,b25")
     ap.add_argument("--seed", type=int, default=1201)
     ap.add_argument("--only", default="", help="limit to these type__lang cells (test run)")
+    ap.add_argument("--root-base", default=None, help="all waves under this root (v2: <J>/scale2m_v2)")
+    ap.add_argument("--drops", default=None, help="drop_pages.jsonl: dropped pages are not sampled")
+    ap.add_argument("--fallback", default="", help="lane waves to sample a cell from when a wave has no kept page "
+                                                    "there, e.g. a26,b26 (v2 books)")
     a = ap.parse_args()
+    global ROOT_BASE, DROPS
+    ROOT_BASE = a.root_base
+    if a.drops:
+        DROPS = {(d["wave"], d["name"]) for d in map(json.loads, open(a.drops, encoding="utf-8"))}
     portal, ev = Path(a.portal), Path(a.eval)
     for d in (portal / "s", portal / "l", portal / "gt", ev / "img", ev / "crop"):
         d.mkdir(parents=True, exist_ok=True)
@@ -126,10 +142,22 @@ def main():
     print(f"jobs {len(jobs)}", flush=True)
     out = []
     with ThreadPoolExecutor(24) as ex:
-        for r in ex.map(one, jobs):
+        res = list(ex.map(one, jobs))
+    fb = {w[0]: w for w in a.fallback.split(",") if w}
+    for job, r in zip(jobs, res):
+        if r is None and job[0][0] in fb:       # every page of the drawn shard dropped: draw from the lane's fallback wave
+            w2, lt = fb[job[0][0]], job[1]
+            files = sorted((root_of(w2) / "shards").glob(f"{lt}*.parquet"))
+            for k in range(len(files)):
+                f = files[random.Random(f"{a.seed}|{job[0]}|{lt}|fb|{k}").randrange(len(files))]
+                r = one((w2, lt, f, f"{a.seed}|{job[0]}", portal, ev))
+                if r is not None and r["id"] not in {x["id"] for x in out}:
+                    r["sampled_for"] = job[0]
+                    break
+                r = None
+        if r is not None:
             out.append(r)
-            if len(out) % 60 == 0:
-                print(f"done {len(out)}", flush=True)
+    print(f"sampled {len(out)} of {len(jobs)} (fallback {sum(1 for r in out if r.get('sampled_for'))})", flush=True)
     out.sort(key=lambda r: (r["lane"], r["lang"], r["type"], r["wave"]))
     with open(ev / "samples.jsonl", "w", encoding="utf-8") as fh:
         for r in out:

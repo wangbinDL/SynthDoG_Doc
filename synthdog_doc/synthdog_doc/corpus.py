@@ -306,13 +306,14 @@ _RESEARCH_FIG = re.compile(r"dataset|simulat|microscop|annotated|bounding box|de
 
 @lru_cache(maxsize=64)
 def packs(lang, kind):
+    from .imagepool import path_exists   # (imported here: imagepool is not needed by every corpus user)
     rows = [_deep_clean(r, lang) for r in _read_jsonl(_kind_path(lang, kind))]
     pids = {r.get("_idx"): r.get("_pid") for r in rows}
     photos = {d.get("_idx"): d.get("photos") or [] for d in _read_jsonl(_kind_path(lang, kind, "_photos"))
               if not d.get("_pid") or d.get("_pid") == pids.get(d.get("_idx"))}
     if photos:
         for r in rows:
-            ph = [p for p in photos.get(r.get("_idx"), []) if Path(p.get("path", "")).exists()
+            ph = [p for p in photos.get(r.get("_idx"), []) if path_exists(p.get("path", ""))
                   and not (kind in ("news", "feature", "ppt") and _RESEARCH_FIG.search(p.get("subject", "")))
                   and _text_ok(p.get("path"), lang)]
             r["_photos"] = [dict(p, caption=clean_text(p.get("caption", ""), lang)) for p in ph]

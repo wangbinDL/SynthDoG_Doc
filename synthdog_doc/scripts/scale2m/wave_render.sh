@@ -18,6 +18,8 @@ for i in $(seq 1 120); do mountpoint -q /mnt/wangbin02-jfs && break; sleep 1; do
 mountpoint -q /mnt/wangbin02-jfs || { echo "FATAL JFS not mounted"; exit 3; }
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
 export SDD_CONTENT_DIR=$C SDD_ASSET_DIR=${ASSET:-/mnt/wangbin02-jfs/processed/synthdog_doc/assets_2m}
+M=/mnt/wangbin02-jfs/processed/synthdog_doc/scale2m_v2/_missing_paths.txt   # (v2: photo existence from a list made once)
+[ -n "${USE_MISSING_LIST:-}" ] && [ -e $M ] && export SDD_MISSING_PATHS=$M
 mkdir -p $OUT
 cd /data/code/ocr/synthdog-noreuse/synthdog_doc
 {

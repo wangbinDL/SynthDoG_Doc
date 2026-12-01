@@ -248,7 +248,7 @@ MARK_ZH = {"mark_first": "元音符号在前", "presentation": "表现形式码�
 
 def build(a):
     portal = Path(a.portal)
-    assets = portal / "p2" / "final2m"
+    assets = portal / "p2" / a.assets
     man = json.loads(Path(a.manifest).read_text(encoding="utf-8"))
     samples = json.loads((assets / "samples.json").read_text(encoding="utf-8"))
     sid = {s["id"]: s for s in samples}
@@ -424,7 +424,7 @@ def build(a):
     ccg_html = ""
     if a.ccg and (Path(a.ccg) / "summary.html").exists():
         ccg_html = (Path(a.ccg) / "summary.html").read_text(encoding="utf-8")
-    nav = "".join(f'<a href="{f}"{" class=\"on\"" if f == "final2m.html" else ""}>{t}</a>' for f, t in NAV)
+    nav = "".join(f'<a href="{f}"{" class=\"on\"" if f == a.page else ""}>{t}</a>' for f, t in NAV)
     n_pages = sum(len(page[j]) for j in judges)
     body = f"""
 <h1>SynthDoG-Doc 2M 正式数据集</h1>
@@ -626,6 +626,8 @@ document.getElementById('themebtn').onclick=function(){{var r=document.documentE
 </body>
 </html>
 """
+    if a.assets != "final2m":
+        doc = doc.replace("p2/final2m/", f"p2/{a.assets}/")
     out = portal / a.page
     tmp = out.with_name(out.name + ".tmp")
     tmp.write_text(doc, encoding="utf-8")
@@ -648,6 +650,7 @@ def main():
     ap.add_argument("--eval", required=True)
     ap.add_argument("--ccg", default=None, help="dir with summary.html (the CCG final review, rendered)")
     ap.add_argument("--page", default="final2m.html")
+    ap.add_argument("--assets", default="final2m", help="asset dir under <portal>/p2 (v2: final2m_v2)")
     build(ap.parse_args())
 
 

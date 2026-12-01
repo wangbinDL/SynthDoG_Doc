@@ -170,11 +170,20 @@ def crop_jpeg(rgb, bb, pad=16):
     return buf.getvalue()
 
 
+_DROPS = set()
+
+
+def _set_drops(d):
+    global _DROPS
+    _DROPS = d
+
+
 def scan_shard(job):
     """Line checks of up to npages random pages of one shard; one example crop per problem kind and shard."""
     wave, cell, shard, npages, seed = job
     rng = random.Random(f"{seed}|{wave}|{cell}")
     rows = pq.read_table(str(shard), columns=["name", "doc_type", "lang", "branch", "image", "odb"]).to_pylist()
+    rows = [r for r in rows if (wave, r["name"]) not in _DROPS]
     rng.shuffle(rows)
     out, shown = [], set()
     for r in rows[:npages]:
@@ -224,6 +233,8 @@ def main():
     ap.add_argument("--pages", type=int, default=20, help="pages per shard (one shard per language x type x wave)")
     ap.add_argument("--seed", type=int, default=1202)
     ap.add_argument("--procs", type=int, default=48)
+    ap.add_argument("--root-base", default=None, help="all waves under this root (v2: <J>/scale2m_v2)")
+    ap.add_argument("--drops", default=None, help="drop_pages.jsonl: dropped pages are not scanned")
     ap.add_argument("--skip-library", action="store_true")
     a = ap.parse_args()
     out = Path(a.out)
@@ -243,7 +254,8 @@ def main():
 
     jobs = []
     for wave in a.waves.split(","):
-        root = J / ("scale2m_fullA" if wave.startswith("a") else "scale2m_fullB") / wave / "shards"
+        root = (Path(a.root_base) / wave if a.root_base else
+                J / ("scale2m_fullA" if wave.startswith("a") else "scale2m_fullB") / wave) / "shards"
         by = defaultdict(list)
         for f in sorted(root.glob("*.parquet")):
             t, lg = f.stem.split("__")[:2]
@@ -252,7 +264,10 @@ def main():
             jobs.append((wave, cell, random.Random(f"{a.seed}|{wave}|{cell}|shard").choice(files), a.pages, a.seed))
     print(f"shards {len(jobs)}", flush=True)
     pages = []
-    with ProcessPoolExecutor(a.procs) as ex:
+    drops = set()
+    if a.drops:
+        drops = {(d["wave"], d["name"]) for d in map(json.loads, open(a.drops, encoding="utf-8"))}
+    with ProcessPoolExecutor(a.procs, initializer=_set_drops, initargs=(drops,)) as ex:
         for recs in ex.map(scan_shard, jobs):
             pages += recs
     agg = defaultdict(Counter)
