@@ -28,7 +28,8 @@ LANG_ZH = {"en": "英语", "zh-Hans": "简体中文", "hi": "印地语", "es": "
 LANGS = list(LANG_ZH)
 USABLE_ZH = {"yes": "可直接用", "minor_issues": "小问题", "no": "不可用"}
 NAV = [("p2.html", "第二阶段总览"), ("languages.html", "语言扩展"), ("datapool.html", "数据池"), ("train.html", "训练数据"),
-       ("noreuse.html", "不复用内容库"), ("final2m.html", "2M 数据集"), ("benchmark.html", "模型评测"),
+       ("noreuse.html", "不复用内容库"), ("final2m.html", "2M 数据集"), ("final2m_v2.html", "2M v2"),
+       ("benchmark.html", "模型评测"),
        ("evalset.html", "真实评测集"), ("production.html", "批量生产")]
 
 
@@ -502,9 +503,12 @@ def build(a):
         mat.append(f"<tr><td>{e(LANG_ZH[lg])}（{lg}）</td>{cells}<td class=n><b>{man['pages_by_lang'].get(lg, 0):,}</b></td></tr>")
     mat.append("<tr><td><b>合计</b></td>" + "".join(f"<td class=n><b>{man['pages_by_type'][t]:,}</b></td>" for t in TYPES)
                + f"<td class=n><b>{man['pages_kept']:,}</b></td></tr>")
+    def rer_note(w):
+        n = w.get("rerendered_chunks")
+        return f"重渲染 {n} 个分片" if n else "—"
     wave_rows = "".join(f"<tr><td>{e(w['wave'])}</td><td>{e(w['run'])}</td><td class=n>{w['pages']:,}</td>"
-                        f"<td class=n>{w['pages_kept']:,}</td><td>{'✓' if w['gate_pass'] or w['run'] in ('rehearsal', 'canary') else '—'}</td>"
-                        f"<td class=note>{e(', '.join(x for x in w['gate_warn'] if x.startswith('language') or x.startswith('chunks')) or '—')}</td></tr>"
+                        f"<td class=n>{w['pages_kept']:,}</td><td>{'✓' if w.get('gate_pass') or w['run'] in ('rehearsal', 'canary') or 'gate_pass' not in w else '—'}</td>"
+                        f"<td class=note>{e(', '.join(x for x in w.get('gate_warn') or [] if x.startswith('language') or x.startswith('chunks')) or rer_note(w))}</td></tr>"
                         for w in man["waves"])
     la, lb = man["lanes"]["fullA"], man["lanes"]["fullB"]
     book_lq = {lg: dim_mean(lambda s, lg=lg: s["lang"] == lg and s["type"] == "book", None, "language_quality") for lg in LANGS}

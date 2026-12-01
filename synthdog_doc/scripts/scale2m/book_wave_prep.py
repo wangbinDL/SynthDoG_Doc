@@ -7,7 +7,6 @@ Writes <J>/content_2m/<W>/<lang>/prose.jsonl and <W>/_pages_by_lang.json (passed
 """
 import argparse
 import json
-import shutil
 from pathlib import Path
 
 J = Path("/mnt/wangbin02-jfs/processed/synthdog_doc")
@@ -22,7 +21,42 @@ def main():
     ap.add_argument("--langs", default="", help="only these languages (canary)")
     ap.add_argument("--pages", type=int, default=0, help="fixed pages per language instead of the drop counts (canary)")
     ap.add_argument("--lib", default=str(J / "content_2m" / "library_web"))
+    ap.add_argument("--pages-by-lang", default=None, help="JSON {lang: pages}: instead of the drop counts")
+    ap.add_argument("--exclude-printed", default=None,
+                    help="<printed ledger json>:<wave> or shards:<wave>, comma separated: leave out the library rows "
+                         "those waves printed (top-up waves; shards: read from <J>/scale2m_v2/<wave>/shards)")
+    ap.add_argument("--ledger-out", default=None, help="<in ledger>:<out ledger>: add the shards:<wave> prints to it")
     a = ap.parse_args()
+    fixed = json.loads(a.pages_by_lang) if a.pages_by_lang else {}
+    printed_idx, shard_packs = {}, {}
+    for spec in (x for x in (a.exclude_printed or "").split(",") if x):
+        import sys
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "content"))
+        from plan_stream import pid
+        src, pw = spec.rsplit(":", 1)
+        if src == "shards":
+            import pyarrow.parquet as pq
+            packs = {}
+            for f in (J / "scale2m_v2" / pw / "shards").glob("*.parquet"):
+                for r in pq.read_table(str(f), columns=["lang", "meta"]).to_pylist():
+                    pk = (json.loads(r["meta"]).get("stream") or {}).get("pack")
+                    if pk:
+                        packs.setdefault(r["lang"], set()).add(pk)
+            shard_packs[pw] = {lg: sorted(v) for lg, v in packs.items()}
+        else:
+            packs = json.loads(Path(src).read_text())[pw]["packs"]
+        for lg, pids in packs.items():
+            pids = set(pids)
+            printed_idx.setdefault(lg, set()).update(
+                d["_idx"] for d in map(json.loads, open(J / "content_2m" / pw / lg / "prose.jsonl", encoding="utf-8"))
+                if pid(lg, "prose", d) in pids)
+    if a.ledger_out:
+        li, lo = a.ledger_out.split(":")
+        led = json.loads(Path(li).read_text())
+        for pw, packs in shard_packs.items():
+            led[pw] = {"packs": packs, "stories": {}}
+        Path(lo).write_text(json.dumps(led))
+        print(f"LEDGER {lo} waves {sorted(led)[-3:]}", flush=True)
     drops = json.loads(Path(a.drops).read_text())
     only = {x for x in a.langs.split(",") if x}
     for w in a.waves.split(","):
@@ -33,10 +67,18 @@ def main():
         pages = {}
         for lg in langs:
             src = Path(a.lib) / lg / "prose.jsonl"
-            n = sum(1 for _ in open(src, encoding="utf-8"))
             (root / lg).mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(src, root / lg / "prose.jsonl")
-            pages[lg] = a.pages or int(round(drops[lg]["dropped"] * a.margin))
+            skip = printed_idx.get(lg, set())
+            n = 0
+            with open(src, encoding="utf-8") as fi, open(root / lg / "prose.jsonl", "w", encoding="utf-8") as fo:
+                for line in fi:
+                    if json.loads(line)["_idx"] in skip:
+                        continue
+                    fo.write(line)
+                    n += 1
+            pages[lg] = int(fixed[lg]) if lg in fixed else a.pages or int(round(drops[lg]["dropped"] * a.margin))
+            if skip:
+                print(f"PREP {w} {lg} left out {len(skip)} rows printed by {a.exclude_printed}", flush=True)
             print(f"PREP {w} {lg} library docs {n} pages {pages[lg]}", flush=True)
         (root / "_pages_by_lang.json").write_text(json.dumps(pages), encoding="utf-8")
         (root / "_langs.txt").write_text(",".join(langs), encoding="utf-8")

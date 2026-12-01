@@ -26,10 +26,12 @@ def main():
     ap.add_argument("--res2", default="/data/synthdog-doc/scale-2m-v2")
     ap.add_argument("--v1", default="/data/synthdog-doc/scale-2m/dataset")
     ap.add_argument("--last-a", default="a26")
-    ap.add_argument("--last-b", default="b26")
+    ap.add_argument("--last-b", default="b28")
     ap.add_argument("--drops", required=True, help="book_drops.jsonl of book_drop_list.py over the v2 roots")
     ap.add_argument("--minor", required=True, help="book_minor.jsonl")
     ap.add_argument("--out", required=True)
+    ap.add_argument("--v1-drops", default=None, help="v1 drop list filtered to the page names that exist in the v2 roots "
+                                                     "(re-rendered w01 / w02 pages can paginate differently)")
     ap.add_argument("--rerender-log", default="/data/synthdog-doc/scale-2m-v2/queue/v0/done/17_rerender_select.log")
     a = ap.parse_args()
     res2, out = Path(a.res2), Path(a.out)
@@ -56,14 +58,15 @@ def main():
             lt = v["pages_by_lang_type"].get(str(len(BEFORE) + k))
             if lt is None:
                 raise SystemExit(f"{w}: not in {lane}'s report")
-            waves.append({"wave": w, "run": lane if w in v1w else "books_v2", "lt": lt})
+            waves.append({"wave": w, "run": lane if w in v1w else "books_v2", "lt": lt or {}})
     drops = collections.defaultdict(list)
-    for x in open(Path(a.v1) / "drop_pages.jsonl", encoding="utf-8"):
+    for x in open(a.v1_drops or Path(a.v1) / "drop_pages.jsonl", encoding="utf-8"):
         d = json.loads(x)
         drops[(d["wave"], d["name"])] += d["reasons"]
-    for x in open(a.drops, encoding="utf-8"):
-        d = json.loads(x)
-        drops[(d["wave"], d["name"])] += d["reasons"]
+    for f in a.drops.split(","):
+        for x in open(f, encoding="utf-8"):
+            d = json.loads(x)
+            drops[(d["wave"], d["name"])] += d["reasons"]
     flags = collections.defaultdict(list)
     for x in open(a.minor, encoding="utf-8"):
         d = json.loads(x)
@@ -81,14 +84,19 @@ def main():
         t, lg = n.split("__")[:2]
         drop_lt[(w, f"{lg}|{t}")] += 1
         reasons.update(set(why))
+    # the v2 reports were made with the drop lists (verify_noreuse --drops): their counts are the kept pages
+    already = bool(va.get("pages_dropped_by_lists")) and bool(vb.get("pages_dropped_by_lists"))
     tot, kept, rows = collections.Counter(), collections.Counter(), []
     for x in waves:
         lt = collections.Counter(x["lt"])
-        tot.update(lt)
         k = lt.copy()
         for (w, key), n in drop_lt.items():
             if w == x["wave"]:
-                k[key] -= n
+                if already:
+                    lt[key] += n
+                else:
+                    k[key] -= n
+        tot.update(lt)
         if any(n < 0 for n in k.values()):
             raise SystemExit(f"{x['wave']}: more drops than pages in a cell")
         kept.update(k)
@@ -144,7 +152,7 @@ def readme(m):
 1. **书籍正文换源**：v1 书籍直接印 FinePDFs 的 PDF 抽取文本，非拉丁语种 80%–100% 是坏的，拉丁语种 12%–26%。坏文本包括错拆字母、OCR 假词、泰文元音拆开、中日文词内空格等。
    - 每篇已印书籍文档都由 GPT-6.1 Sol 判一遍（Gemini 抽 400 篇复核，精确率 91%）。判为系统性损坏的文档，其全部页面都剔除。
    - 新增 a26 / b26 两批纯书籍页补回，正文换成 FineWeb-2 网页长文：非新闻，先过长度、段落、垃圾过滤，再经 Sol 判定为干净的连贯正文。英文没有网页池，改用 FinePDFs 剩余文档，同样经 Sol 筛选。
-2. **引擎修复后重渲染**（不调 LLM，排版计划和内容不变，退化效果重新随机）：
+2. **修复引擎后重渲染**（不调 LLM，排版计划和内容不变，退化效果重新随机）：
    - 断词处的行级标注不再把两行并成一行；
    - PPT 上看不见的文字不再进标注；
    - 试卷续页的页眉不再压住第一题。
@@ -167,6 +175,12 @@ def readme(m):
 
 ## 剔除与标记
 - `drop_pages.jsonl`：共 {m['pages_dropped']:,} 页。按原因：{', '.join(f'{k} {v:,}' for k, v in sorted(rs.items()))}。
+  - `book_text_garbled`：书籍正文来自系统性损坏的 FinePDFs 文档。
+  - `printed_twice_after_rerender`：重渲染改变了某批能排进的内容。v1 中某批没印上、已结转到后一批印出的条目，在 v2 重渲染时又被前一批印上；所以保留后一批的那次，剔除前一批的页。绝大部分在 w02：它是演练批，原先用的是早期代码。
+  - `photo_with_text`、`spam_book_document`：只出现在演练批 w01、w02，规则与 v1 相同，按内容在 v2 页面上重新判定。
+    - “页面印出的内容包或新闻带有被文字过滤拒绝的配图”“页面印出垃圾书籍文档”这两条都按内容判；
+    - 不沿用 v1 的页名名单，因为重渲染后分页变了。
+    - 同一规则在 v1 页面上重算，结果与 v1 名单完全一致。
 - `flag_pages.jsonl`：`book_text_minor`，书籍正文只有个别瑕疵，保留。
 
 ## 目录与格式

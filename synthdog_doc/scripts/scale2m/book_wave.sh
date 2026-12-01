@@ -14,7 +14,8 @@ case $W in
   a*) PRIOR=/data/synthdog-doc/content_v2,w01,w02,w03,w04,w05,$(printf 'a%02d,' $(seq 6 25)); PRINTED=$RES/fullA/printed_all_a25.json ;;
   b*) PRIOR=/data/synthdog-doc/content_v2,w01,w02,w03,w04,w05,$(printf 'b%02d,' $(seq 6 25)); PRINTED=$RES/fullB/printed_all_b25.json ;;
 esac
-PRIOR=${PRIOR%,}
+PRIOR=${PRIOR%,}${PRIOR_EXTRA:+,$PRIOR_EXTRA}     # PRIOR_EXTRA: e.g. b26 for the top-up wave b27
+PRINTED=${PRINTED_OVERRIDE:-$PRINTED}               # PRINTED_OVERRIDE: a ledger that covers the extra prior waves
 for i in $(seq 1 120); do mountpoint -q /mnt/wangbin02-jfs && break; sleep 1; done
 mountpoint -q /mnt/wangbin02-jfs || { echo "FATAL JFS not mounted"; exit 3; }
 cd /data/code/ocr/synthdog-noreuse/synthdog_doc

@@ -121,6 +121,8 @@ def main():
                                       "/data/synthdog-doc/evalset/release/v1",
                     help="eval sets (dirs with omnidocbench_gt.json): printed body paragraphs identical to an eval "
                          "paragraph (after norm) are counted per wave -- a last check behind finalize's near-dup exclusion")
+    ap.add_argument("--dups-out", default=None, help="write the packs / stories printed twice, with their pages")
+    ap.add_argument("--drops", default=None, help="drop lists (jsonl {wave, name}, comma separated): pages left out")
     ap.add_argument("--printed-out", default=None, help="write {wave: {packs: {lang: [pid]}, stories: {lang: [idx]}}} "
                                                         "of what each wave printed (finalize_library.py --prior-printed)")
     a = ap.parse_args()
@@ -151,7 +153,17 @@ def main():
     with ProcessPoolExecutor(a.procs) as ex:
         for res in ex.map(scan, files, chunksize=4):
             pages += res
-    rep = {"shards": len(files), "plan_chunks": len(plan), "pages": len(pages)}
+    n_dropped = 0
+    if a.drops:                               # verify the dataset as released: pages of the drop lists left out
+        dropped = set()
+        for f in a.drops.split(","):
+            for x in open(f, encoding="utf-8"):
+                d = json.loads(x)
+                dropped.add((d["wave"], d["name"]))
+        keep = [p for p in pages if (p["root"], p["name"]) not in dropped]
+        n_dropped = len(pages) - len(keep)
+        pages = keep
+    rep = {"shards": len(files), "plan_chunks": len(plan), "pages": len(pages), "pages_dropped_by_lists": n_dropped}
     by_lang, by_lt = {}, {}
     for p in pages:                           # pages per wave tag ("0", "1", ... or "_" for one wave) and language
         w = p["shard"].split(":", 1)[0] if ":" in p["shard"] else "_"
@@ -230,6 +242,11 @@ def main():
                 w["stories"].setdefault(p["lang"], set()).add(s_)
         Path(a.printed_out).write_text(json.dumps({w: {k: {lg: sorted(v) for lg, v in d.items()} for k, d in x.items()}
                                                    for w, x in shown.items()}))
+    if a.dups_out:                         # the items printed twice, with where (wave tag:chunk / page)
+        Path(a.dups_out).write_text(json.dumps({
+            "packs": [{"lang": k[0], "pack": k[1], "units": sorted(map(list, v))} for k, v in pack_units.items() if len(v) > 1],
+            "stories": [{"lang": k[0], "story": str(k[1]), "pages": sorted(v)} for k, v in story_pages.items() if len(v) > 1]},
+            ensure_ascii=False, indent=1), encoding="utf-8")
     rep["ledger"] = {"packs_printed": len(pack_units),
                      "packs_in_two_documents": sum(1 for v in pack_units.values() if len(v) > 1),
                      "stories_printed": len(story_pages),

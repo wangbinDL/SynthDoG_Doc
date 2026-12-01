@@ -13,7 +13,8 @@ from pathlib import Path
 
 D = Path("/data/synthdog-doc")
 PAGES = [("p2.html", "第二阶段总览"), ("languages.html", "语言扩展"), ("datapool.html", "数据池"),
-         ("train.html", "训练数据"), ("noreuse.html", "不复用内容库"), ("final2m.html", "2M 数据集"), ("benchmark.html", "模型评测"),
+         ("train.html", "训练数据"), ("noreuse.html", "不复用内容库"), ("final2m.html", "2M 数据集"), ("final2m_v2.html", "2M v2"),
+         ("benchmark.html", "模型评测"),
          ("evalset.html", "真实评测集"), ("production.html", "批量生产")]
 TYPE_ZH = {"ppt": "PPT", "exam": "试卷", "paper_single": "单栏论文", "paper_double": "双栏论文", "newspaper": "报纸",
            "magazine": "杂志", "book": "书籍", "textbook": "教材", "report": "研报"}
@@ -709,6 +710,11 @@ def build_p2(portal):
         f'（{len(man["waves"])} 批，两条车道并行约 32 小时）；内容包 / 新闻跨批重复 0，真实评测集长段落命中 0。'
         + (f'三模型抽样评审 540 页均分 {fst["overall"]:.2f} / 5；' if fst.get("overall") else "")
         + '已知问题：非拉丁语书籍正文来自 PDF 抽取、多有损坏，西文断词处的行级标注会并行（块级正确）。页面含样本浏览。</p></div>')
+    m2 = load(D / "scale-2m-v2/dataset/manifest.json")           # the 2M v2 dataset (final2m_v2.html)
+    f2m += "" if not m2 else (
+        f'<div class="card"><h3><a href="final2m_v2.html">9. 2M 数据集 v2</a></h3><p>{m2["pages_kept"]:,} 页。书籍正文换成 FineWeb-2 '
+        f'网页长文：乱码文档整篇剔除 {m2["drop_reasons"].get("book_text_garbled", 0):,} 页并补回；修三处引擎问题后重渲染约 122 万页'
+        '（合并行 5.4% → 0.13%，PPT 看不见的文字、试卷页眉压题都降到 0）。CCG 三家一致同意签发。</p></div>')
     nr = (f"每个内容包只排成一份文档、每条新闻只上一次版。10% 试点 {nv.get('pages', 0):,} 页、0 报错；段落重复率 "
           f"{(nv.get('reuse_total') or {}).get('dup_para_share', 0) * 100:.2f}%（旧做法同规模 "
           f"{(no.get('total') or {}).get('dup_para_share', 0) * 100:.1f}%），剩下的主要是版式固定文字和套话。") if nv else "进行中。"

@@ -165,7 +165,9 @@ class Corpus:
             return False
         ends = len(re.findall(r"[.!?।۔؟。！？]", par))
         if ends == 0:
-            return False
+            # Thai ends sentences with a space, not a mark: a Thai paragraph without one is still prose when its
+            # phrases are spaced (this rule dropped most Thai book paragraphs until the 2M v2 top-up wave b28)
+            return bool(re.search(r"[\u0E00-\u0E7F]", par)) and len(par) >= 40 and par.count(" ") >= len(par) / 150
         return len(par) / ends >= (20 if cjk else 40)
 
     def pool_article(self, rng, min_chars=0):
