@@ -194,6 +194,78 @@ def test_collected_success_finishes_report_without_changing_watcher(retained):
     assert any(row[0].startswith('B：') for row in report['running'])
 
 
+@pytest.fixture
+def retained_training(retained):
+    s, config, ledger, path, _, _ = retained
+    name, job = 'train_arm_a_retry6', 'ws-pilot-training-a16'
+    old_binding = config['actions']['eval_arm_b_retry1']
+    binding = {key: old_binding[key] for key in ('client_log', 'client_exit')}
+    Path(binding['client_log']).write_text('rjob=shai-core/' + job)
+    config = {'watched': {name: {**binding, 'training': True, 'expected_replicas': 2}}}
+    s['tasks'] = {name: {'platform': None, 'rjob': job, 'client_exit': '0',
+                         'run_dir': '/run-a16', 'training_steps': [20304, 20304]}}
+    s['platform_query_error']['stderr'] = (
+        f'Error from server (NotFound): rjobs.rjob.brainpp.cn "{job}" not found\n')
+    record = json.loads(path.read_text())
+    record.update(job=job, uid='uid-a16', label='arm-a-v2', task_name=name,
+                  role='training', replicas_requested=2,
+                  bound_files={p: hashlib.sha256(Path(p).read_bytes()).hexdigest()
+                               for p in binding.values()})
+    record['terminal']['taskStatuses']['worker'] = {'succeeded': 2}
+    path = ledger / (job + '.json')
+    path.write_text(json.dumps(record))
+    return s, config, ledger, path, name
+
+
+@pytest.mark.parametrize('section', ['watched', 'actions'])
+def test_retained_two_node_training_uses_configured_topology(retained_training, section):
+    s, config, ledger, _, name = retained_training
+    config = {section: config['watched']}
+    original = json.loads(json.dumps(s))
+    projection, evidence = retained_success(s, config, ledger, NOW)
+    assert list(evidence) == [name]
+    assert projection['tasks'][name]['platform']['taskStatuses']['worker'] == {'succeeded': 2}
+    assert s == original
+
+
+@pytest.mark.parametrize('case', [
+    'missing_count', 'wrong_count', 'boolean_count', 'float_count', 'string_count', 'zero_count',
+    'negative_count', 'null_count', 'record_count', 'record_float', 'partial_success',
+    'excess_success', 'float_success', 'active_replica', 'stopped_replica', 'failed_replica',
+    'missing_binding', 'duplicate_binding',
+])
+def test_retained_training_rejects_unbound_or_incomplete_topology(retained_training, case):
+    s, config, ledger, path, name = retained_training
+    binding = config['watched'][name]
+    record = json.loads(path.read_text())
+    worker = record['terminal']['taskStatuses']['worker']
+    if case == 'missing_count':
+        binding.pop('expected_replicas')
+    elif case in ('wrong_count', 'boolean_count', 'float_count', 'string_count',
+                  'zero_count', 'negative_count', 'null_count'):
+        binding['expected_replicas'] = {
+            'wrong_count': 1, 'boolean_count': True, 'float_count': 2.0,
+            'string_count': '2', 'zero_count': 0, 'negative_count': -2, 'null_count': None,
+        }[case]
+    elif case == 'record_count':
+        record['replicas_requested'] = 1
+    elif case == 'record_float':
+        record['replicas_requested'] = 2.0
+    elif case in ('partial_success', 'excess_success', 'float_success'):
+        worker['succeeded'] = {'partial_success': 1, 'excess_success': 3, 'float_success': 2.0}[case]
+    elif case in ('active_replica', 'stopped_replica', 'failed_replica'):
+        worker[case.split('_')[0]] = 1
+    elif case == 'missing_binding':
+        config.clear()
+    elif case == 'duplicate_binding':
+        config['actions'] = {name: dict(binding)}
+    path.write_text(json.dumps(record))
+    original = json.loads(json.dumps(s))
+    projection, evidence = retained_success(s, config, ledger, NOW)
+    assert evidence == {}
+    assert projection == s == original
+
+
 @pytest.mark.parametrize('case', ['timeout', 'timeout_string', 'malformed_stderr', 'zero_returncode',
                                  'forbidden', 'mixed_error', 'wrong_notfound', 'stale',
                                  'changed_log', 'wrong_role', 'wrong_attempt', 'active_replica',
@@ -426,6 +498,90 @@ def test_replacing_completion_after_ledger_validation_rejects_history(historical
 
     monkeypatch.setattr(module, 'verified_terminal_record', replace_after_validation)
     assert recorded_acceptances(s, config, ledger) == {}
+
+
+def test_terminal_validation_uses_the_hashed_completion_bytes(historical_acceptance, monkeypatch):
+    import pilot_hourly_report as module
+    s, config, ledger, _, _, _ = historical_acceptance
+    completion = Path(config['actions']['accept_arm_b']['completion'])
+    original = module.file_sha
+
+    def replace_after_hashing(path):
+        digest = original(path)
+        if Path(path) == completion:
+            value = json.loads(completion.read_text())
+            value['run_dir'] = '/replacement'
+            completion.write_text(json.dumps(value))
+        return digest
+
+    monkeypatch.setattr(module, 'file_sha', replace_after_hashing)
+    assert module.verified_terminal_record('accept_arm_b', s['tasks']['accept_arm_b'],
+                                           config, ledger) is None
+
+
+@pytest.mark.parametrize('replacement', ['new_training', 'missing', 'invalid_json'])
+def test_publisher_rejects_receipt_replaced_after_retained_success(
+        historical_acceptance, monkeypatch, replacement):
+    import pilot_hourly_report as module
+    s, config, ledger, _, pilot, _ = historical_acceptance
+    train = s['tasks']['train_arm_b']
+    train.update(platform={'phase': 'Succeeded'}, rjob='ws-new-train', run_dir='/new-run')
+    acceptance = s['tasks']['accept_arm_b']
+    job = acceptance['rjob']
+    s['platform_query_error'] = {'returncode': 1, 'stderr':
+        f'Error from server (NotFound): rjobs.rjob.brainpp.cn "{job}" not found\n'}
+    root = ledger / 'run'
+    root.mkdir()
+    (root / 'terminal_ledger_v1').symlink_to(ledger, target_is_directory=True)
+    (ledger / 'portal_src').mkdir()
+    (ledger / 'portal_src/pilot_qwen35.json').write_text(json.dumps(pilot))
+    (root / 'pilot_watch.latest.json').write_text(json.dumps(s))
+    (root / 'pilot_watch.config.json').write_text(json.dumps(config))
+    original = module.retained_success
+
+    def replace_after_projection(*args):
+        projected, evidence = original(*args)
+        assert 'accept_arm_b' in evidence
+        completion = Path(acceptance['completion_path'])
+        if replacement == 'missing':
+            completion.unlink()
+        elif replacement == 'invalid_json':
+            completion.write_text('{')
+        else:
+            completion.write_text(json.dumps({
+                'status': 'training_accepted', 'arm': 'B_synth', 'run_dir': '/new-run',
+                'terminal_record': {'rjob': 'ws-new-train'},
+            }))
+        return projected, evidence
+
+    monkeypatch.setattr(module, 'retained_success', replace_after_projection)
+    publish(root, ledger / 'public', NOW)
+    report = json.loads((root / 'hourly_report.latest.json').read_text())
+    assert not any(row[0].startswith('B：') and row[0].endswith('训练')
+                   for row in report['completed'])
+    assert 'accept_arm_b' not in report['retained_terminal_evidence']
+    assert 'b' not in report['acceptance_sha256']
+    assert report['recorded_acceptance_evidence'] == {}
+    assert json.loads((root / 'pilot_watch.latest.json').read_text()) == s
+
+
+def test_same_second_report_upgrade_preserves_both_archives(tmp_path, monkeypatch):
+    import pilot_hourly_report as module
+    root = tmp_path / 'run'
+    root.mkdir()
+    (tmp_path / 'portal_src').mkdir()
+    (tmp_path / 'portal_src/pilot_qwen35.json').write_text('{}')
+    (root / 'pilot_watch.latest.json').write_text(json.dumps(snapshot()))
+    out = tmp_path / 'public'
+    monkeypatch.setattr(module, 'REPORT_VERSION', 4)
+    first = publish(root, out, NOW)
+    old_bytes = (out / first['file']).read_bytes()
+    monkeypatch.setattr(module, 'REPORT_VERSION', 5)
+    second = publish(root, out, NOW)
+    assert first['file'] != second['file']
+    assert (out / first['file']).read_bytes() == old_bytes
+    assert first['file'] in (out / second['file']).read_text()
+    assert publish(root, out, NOW)['status'] == 'not_due'
 
 
 def test_history_preserves_known_inference_progress(historical_acceptance):

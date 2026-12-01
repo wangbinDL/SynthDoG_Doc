@@ -14,7 +14,7 @@ from pathlib import Path
 from pilot_live_progress import ARMS, accepted, display_time, failed, latest_attempt, project_progress
 
 LOCAL = dt.timezone(dt.timedelta(hours=8))
-REPORT_VERSION = 4
+REPORT_VERSION = 5
 RECIPES = {
     'A_real_synth': ('A：真实五任务 + 合成整页', 5197824, 20304),
     'B_synth': ('B：仅合成整页', 204288, 798),
@@ -69,7 +69,16 @@ def verified_terminal_record(name, task, config, ledger):
     try:
         raw = path.read_bytes()
         record = json.loads(raw)
-        binding = config['actions'][name]
+        bindings = [config.get(section, {})[name] for section in ('actions', 'watched')
+                    if name in config.get(section, {})]
+        # The expected topology comes from the submitted task definition, never
+        # from the success record that this function is meant to validate.
+        if len(bindings) != 1:
+            return None
+        binding = bindings[0]
+        replicas = binding.get('expected_replicas', 1)
+        if type(replicas) is not int or replicas < 1:
+            return None
         fields = ('client_log', 'client_exit', 'business_exit', 'completion')
         expected = {binding[key] for key in fields if key in binding}
         terminal = record['terminal']
@@ -77,9 +86,11 @@ def verified_terminal_record(name, task, config, ledger):
         if (record['schema'] != 1 or record['status'] != 'successful_terminal_preserved' or
                 record['job'] != job or not record['uid'] or record['task_name'] != name or
                 record['label'] != f'arm-{match[2]}-v2' or record['role'] != roles[match[1]] or
-                record['replicas_requested'] != 1 or terminal['phase'] != 'Succeeded' or
-                not terminal['finishTime'] or worker.get('succeeded') != 1 or
-                any(worker.get(k, 0) for k in ('active', 'pending', 'starting', 'failed')) or
+                type(record['replicas_requested']) is not int or
+                record['replicas_requested'] != replicas or terminal['phase'] != 'Succeeded' or
+                not terminal['finishTime'] or type(worker.get('succeeded')) is not int or
+                worker['succeeded'] != replicas or
+                any(worker.get(k, 0) for k in ('active', 'pending', 'starting', 'failed', 'stopped')) or
                 not {'client_log', 'client_exit'} <= binding.keys() or
                 expected != set(record['bound_files'])):
             return None
@@ -95,17 +106,22 @@ def verified_terminal_record(name, task, config, ledger):
                 jobs.update(re.findall(r'\brjob=(?:shai-core/)?(ws-[a-z0-9-]+)', line))
         if jobs != {job}:
             return None
+        completion_sha256 = record['bound_files'].get(binding.get('completion'))
         if match[1] != 'train':
-            completion = json.loads(Path(binding['completion']).read_text())
+            content = Path(binding['completion']).read_bytes()
+            if hashlib.sha256(content).hexdigest() != completion_sha256:
+                return None
+            completion = json.loads(content)
             status = {'accept': 'training_accepted', 'eval': 'inference_complete'}[match[1]]
             if (task.get('completion_path') != binding['completion'] or
                     task.get('artifact_status') != status or completion.get('status') != status):
                 return None
         return {'terminal': terminal,
-                'completion_sha256': record['bound_files'].get(binding.get('completion')),
+                'completion_sha256': completion_sha256,
                 'evidence': {
             'job': job, 'uid': record['uid'], 'ledger': str(path),
-            'ledger_sha256': hashlib.sha256(raw).hexdigest()}}
+            'ledger_sha256': hashlib.sha256(raw).hexdigest(),
+            'completion_sha256': completion_sha256}}
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         # Missing, changed or partial evidence cannot promote a task to complete.
         return None
@@ -398,15 +414,29 @@ def publish(root, out, now=None):
                 logs[letter] = read_log(Path(train['run_dir']) / 'train.rank0.log')
             acceptance = latest_attempt(snapshot['tasks'], 'accept_arm_' + letter)
             path = acceptance.get('completion_path')
-            if path and Path(path).is_file():
-                content = Path(path).read_bytes()
+            content = None
+            if path:
+                try:
+                    content = Path(path).read_bytes()
+                except FileNotFoundError:
+                    pass
+            digest = hashlib.sha256(content).hexdigest() if content is not None else None
+            name = next((key for key, task in snapshot['tasks'].items() if task is acceptance), None)
+            if name in terminal_evidence and (
+                    digest is None or digest != terminal_evidence[name]['completion_sha256']):
+                # Revoke only this reporting projection. The receipt used for
+                # identity matching must be the bytes validated by the ledger.
+                acceptance['platform'] = None
+                terminal_evidence.pop(name)
+                continue
+            if content is not None:
                 acceptance_receipts[letter] = json.loads(content)
-                acceptance_hashes[letter] = hashlib.sha256(content).hexdigest()
+                acceptance_hashes[letter] = digest
         history = recorded_acceptances(snapshot, json.loads(config_raw), root / 'terminal_ledger_v1')
         report = make_report(snapshot, pilot, logs, now, acceptance_receipts, history)
         if terminal_evidence:
             report['notes'].append('平台已回收的历史任务，按同一任务的已保存成功记录、退出码和产物摘要核验；不改变训练或评测放行条件。')
-        file = now.astimezone(LOCAL).strftime('%Y%m%dT%H%M%S') + '.html'
+        file = now.astimezone(LOCAL).strftime('%Y%m%dT%H%M%S') + f'-v{REPORT_VERSION}.html'
         page, markdown = render(report, last['file'] if last else None)
         # The publisher lock and equality check preserve previously written snapshots.
         archive = out / file
