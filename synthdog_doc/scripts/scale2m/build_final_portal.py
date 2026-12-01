@@ -156,6 +156,7 @@ def quant_section(ev_dir, assets, man, book_lq):
                     f"<td class=n>{li[f'type|{t}']['pages_invisible']} / {li[f'type|{t}']['pages']}</td></tr>"
                     for t in TYPES if f"type|{t}" in li)
     ppt = li.get("type|ppt") or {}
+    overlap_html = overlap_part(ev_dir, qd)
     bnote = ""
     evid = ""
     if bc:
@@ -176,7 +177,7 @@ def quant_section(ev_dir, assets, man, book_lq):
 <h3>专项量化：评审发现的问题有多普遍</h3>
 <div class="card"><p><b>一句话</b>：三个模型指出的问题里，有两类是<b>系统性</b>的、值得在用数据前处理——
 ① 部分语言的<b>书籍正文本身是坏的</b>（来自真实 PDF 的文字提取出错，页面就照着错字印出来、标注也是错字）；
-② 西文等 8 种语言里，<b>行级标注会把断词换行的两行并成一行</b>（块级标注是对的）。第三类 PPT 文字看不见的情况很少。下面是在 worker 上实测的比例。</p></div>
+② 西文等 8 种语言里，<b>行级标注会把断词换行的两行并成一行</b>（块级标注是对的）。另有两类比例小、也该在用前处理：③ PPT 上标注了但看不见的文字（约 2.9% 的 PPT 页），④ 试卷续页页眉压住第一题（约 2.4% 的试卷页）。下面是在 worker 上实测的比例。</p></div>
 <h4>① 书籍正文损坏（按语言）</h4>
 <p class="note">书籍是唯一直接印真实 PDF 抽取文本的类型（其余类型的正文由模型写或改写）。“标记扫描”对本次实际切用的全部书籍文档做字符级检查：
 印地 / 孟加拉元音符号排到辅音前面（印出来带虚线圈）、阿拉伯文字反序或用了“表现形式”码位、泰文 สระอำ 被拆开、韩文词间无空格或散落字母、
@@ -198,10 +199,46 @@ def quant_section(ev_dir, assets, man, book_lq):
 <div class="qxs">{shot('merged', 'book__fr__v7__c11-d002_p02')}{shot('merged', 'magazine__en__v7__c03-d007_p02')}</div></div></div>
 <h4>③ 标注了、但页面上看不见的文字</h4>
 <p class="note">标注行范围内几乎没有墨迹（灰度 p99 − p1 &lt; 12）：{al['invisible']} 行、{al['pages_invisible']} 页；其中 PPT {ppt.get('pages_invisible', 0)} 页（抽样 PPT 页的
-{100 * ppt.get('pages_invisible', 0) / max(1, ppt.get('pages', 1)):.1f}%），其他类型合计 {al['pages_invisible'] - ppt.get('pages_invisible', 0)} 页。成因：白字落在白色区域、要点文字被幻灯片溢出裁掉或压在页脚下。
-文字互相压叠（框重叠扫描）抽查的例子都是框挨着或透视变形，没有发现真实压字。</p>
+{100 * ppt.get('pages_invisible', 0) / max(1, ppt.get('pages', 1)):.1f}%），其他类型合计 {al['pages_invisible'] - ppt.get('pages_invisible', 0)} 页。成因：白字落在白色区域、要点文字被幻灯片溢出裁掉或压在页脚下。</p>
 <div class="qxs">{shot('invisible', 'ppt__es__v7__c07-d002_p03')}{shot('invisible', 'ppt__hi__v7__c12-d001_p03')}</div>
+{overlap_html}
 </div>"""
+
+
+def overlap_part(ev_dir, qd):
+    """Text over text (eval_overlap.py): counts by type and example crops, read by eye (OVERLAP_READ)."""
+    f = ev_dir / "overlap" / "overlap.json"
+    if not f.exists():
+        return ""
+    o = json.loads(f.read_text(encoding="utf-8"))
+    c = o["counts"]
+
+    def shot(name, verdict):
+        for x in o["examples"]:
+            if name in x["file"] and Path(x["file"]).exists():
+                src = Path(x["file"])
+                (qd / src.name).write_bytes(src.read_bytes())
+                return (f'<figure class="qx"><img src="p2/final2m/q/{e(src.name)}" alt=""><figcaption><b>{e(verdict)}</b> · '
+                        f'{e(LANG_ZH.get(x["lang"], x["lang"]))} · {e(TYPE_ZH.get(x["type"], x["type"]))} · {e(x["wave"])}'
+                        f'<br>{e(x["a"][0])} × {e(x["b"][0])}</figcaption></figure>')
+        return ""
+    rows = "".join(f"<tr><td>{e(TYPE_ZH[t])}</td><td class=n>{c[f'type|{t}']['pages']:,}</td><td class=n>{c[f'type|{t}']['pages_hit']}</td>"
+                   f"<td class=n>{100 * c[f'type|{t}']['pages_hit'] / max(1, c[f'type|{t}']['pages']):.1f}%</td>"
+                   f"<td>{e(OVERLAP_READ.get(t, ''))}</td></tr>" for t in TYPES if f"type|{t}" in c)
+    a = c["all"]
+    return f"""<h4>④ 文字压在别的文字上</h4>
+<p class="note">同一批抽样页共 {a['pages']:,} 页（不含照片版：透视变形会让框假性重叠）。判据：两个不同文本块的标注行框交叠 ≥ 较小框的 30%、竖直方向重叠 ≥ 半行高，且两行都有墨迹。
+命中 {a['pages_hit']} 页（{100 * a['pages_hit'] / max(1, a['pages']):.1f}%）。逐张看了 18 张例图：<b>真问题集中在一类——试卷（少量单栏论文）续页的页眉折成两行后，
+第二行压住正文第一行</b>（评委指出的泰语试卷页也是这样）。报纸、PPT 的命中大多是报头或大号数字的字框太高，盖住了上方小字的框，图上并不压字。
+据此估计：真实压字约占试卷页的 2.4%，其余类型合计不到 0.1%。</p>
+<div class="grid g2"><div class="scroll"><table class="t"><tr><th>类型</th><th>抽样页</th><th>命中页</th><th>命中率</th><th>看图判断</th></tr>{rows}</table></div>
+<div class="qxs">{shot('exam__de__v7__c10-d006_p03', '真压字')}{shot('exam__id__v7__c14-d010_p01', '真压字')}{shot('paper_single__th__v7__c13-d001_p09', '真压字')}{shot('newspaper__ar__v7__c02-np029', '误报（报头字框）')}</div></div>
+"""
+
+
+OVERLAP_READ = {"exam": "6 张例图全是页眉第二行压住第一题", "newspaper": "例图都是报头大字框盖住刊号行，并非真压字",
+                "ppt": "大号数字的框盖住说明文字，并非真压字", "magazine": "混合：多为标题字框；1 张是页脚与署名贴得过近",
+                "paper_single": "1 张真压字（泰语页眉压住参考文献），1 张误报"}
 
 
 MARK_ZH = {"mark_first": "元音符号在前", "presentation": "表现形式码位", "rtl_visual": "反序存储", "thai_broken": "สระอำ 拆开",
