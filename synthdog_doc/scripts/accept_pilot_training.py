@@ -128,6 +128,64 @@ def verify_input_guards(folder, ready, arm, world, recipe_manifest, recipe_sha):
     return ready_sha
 
 
+def verify_resume_evidence(checkpoint_root, consumption_folder, ready, saved_args):
+    """Bind inherited samples to the checkpoint actually restored by every rank."""
+    from pilot_resume import pinned_json
+
+    spec_sha = ready.get('resume_spec_sha256')
+    if not spec_sha:
+        if saved_args.get('resume_from_checkpoint'):
+            raise ValueError('resume requires a pinned consumption contract')
+        return None
+    spec = pinned_json(ready['resume_spec'], spec_sha)
+    world, step, total = spec['world_size'], spec['step'], spec['max_steps']
+    if (spec['status'] != 'resume_ready' or world != ready['world_size'] or
+            spec['recipe_manifest_sha256'] != ready['recipe_manifest_sha256'] or
+            saved_args.get('resume_from_checkpoint') != spec['checkpoint'] or
+            saved_args.get('resume_only_model') is not False or
+            saved_args.get('ignore_data_skip') is not False or saved_args.get('max_steps') != total):
+        raise ValueError('saved resume arguments differ from the pinned trajectory')
+    prefix = pinned_json(spec['prefix_report'], spec['prefix_report_sha256'])
+    audited = pinned_json(spec['checkpoint_report'], spec['checkpoint_report_sha256'])
+    if (prefix['checkpoint_step'] != step or prefix['world_size'] != world or
+            prefix['rows'] != step * 256 or
+            audited['checkpoint'] != spec['checkpoint'] or audited['step'] != step or
+            audited['world_size'] != world):
+        raise ValueError('resume audit belongs to another checkpoint')
+    checked_files = []
+    for rank in range(world):
+        old = next(row for row in prefix['ranks'] if row['rank'] == rank)
+        def read(name):
+            return json.loads((consumption_folder / f'{name}.rank{rank}.json').read_text())
+        segment, skipped, restored, rng, consumed = map(read, ('segment', 'skip', 'restored', 'rng', 'consumption'))
+        guard = json.loads((checkpoint_root / f'input_guard.rank{rank}.json').read_text())
+        optimizer_name = f'global_step{step}/bf16_zero_pp_rank_{rank}_mp_rank_00_optim_states.pt'
+        if (segment['spec_sha256'] != spec_sha or segment['checkpoint'] != spec['checkpoint'] or
+                segment['prefix'] != old or segment['valid_old_steps'] != [0, step] or
+                segment['new_steps'] != [step, total] or
+                skipped['status'] != 'encoded_prefix_skipped_once' or
+                skipped['rows'] != step * (256 // world) or skipped['prefix_sha256'] != old['prefix_sha256'] or
+                restored['status'] != 'optimizer_master_weights_scheduler_restored' or
+                restored['step'] != step or restored['global_samples'] != step * 256 or
+                restored['world_size'] != world or
+                restored.get('online_model_tensors_exact') != 724 or
+                restored['optimizer_file_sha256'] != audited['files'][optimizer_name]['sha256'] or
+                rng['status'] != 'rng_restored_before_resumed_update' or rng['step'] != step or
+                rng['rank'] != rank or rng['checkpoint'] != spec['checkpoint'] or
+                guard['resume_spec_sha256'] != spec_sha or guard['resume_step'] != step or
+                consumed['resume_spec_sha256'] != spec_sha or
+                consumed['inherited_rows'] != step * (256 // world) or
+                consumed['new_rows'] != (total - step) * (256 // world)):
+            raise ValueError(f'actual resume evidence differs on rank {rank}')
+        checked_files.extend(guard['resume_checkpoint_files'])
+    if len(checked_files) != len(set(checked_files)) or set(checked_files) != set(audited['files']):
+        raise ValueError('resume guards did not verify every checkpoint file exactly once')
+    return {'status': 'same_world_resume_verified', 'checkpoint': spec['checkpoint'],
+            'spec_sha256': spec_sha, 'world_size': world, 'inherited_steps': step,
+            'new_steps': total - step, 'inherited_rows': step * 256,
+            'new_rows': (total - step) * 256, 'total_rows': total * 256}
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--run-dir", type=Path, required=True)
@@ -200,7 +258,7 @@ def main():
             expected = expected_from_plan(plan, ARMS.index(args.arm))
         consumption = verify(expected, checkpoint.parent / "consumption", recipe["training_rows"],
                              recipe["optimizer_steps"], args.world_size, temporary / "observed.sqlite")
-    ready_sha = None
+    ready_sha, resume_evidence = None, None
     if not args.diagnostic:
         ready_sha = verify_input_guards(checkpoint_root, args.training_ready, args.arm, args.world_size,
                                        manifest_path, manifest_sha)
@@ -211,6 +269,8 @@ def main():
         expected_dataset = str(args.recipe / args.arm / 'part-0000.parquet')
         if saved_args['dataset'] != [expected_dataset]:
             raise ValueError('saved training arguments identify a different dataset')
+        resume_evidence = verify_resume_evidence(checkpoint_root, checkpoint.parent / 'consumption',
+                                                ready, saved_args)
     if file_sha(manifest_path) != manifest_sha:
         raise ValueError("recipe changed during training acceptance")
     status = "training_accepted"
@@ -224,6 +284,8 @@ def main():
               "terminal_record": terminal, "consumption": consumption, "checkpoint_integrity": integrity,
               "saved_training_args": saved_args, "gpu_names": gpu_names,
               'diagnostic_fixture': fixture, "code_sha256": file_sha(__file__)}
+    if resume_evidence is not None:
+        report['resume'] = resume_evidence
     args.out.parent.mkdir(parents=True, exist_ok=True)
     with args.out.open("x") as stream:
         stream.write(json.dumps(report, ensure_ascii=False, indent=2))

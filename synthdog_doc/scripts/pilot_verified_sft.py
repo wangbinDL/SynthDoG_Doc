@@ -89,7 +89,7 @@ def enter_trainer(argv):
 def acquire_producer_lock(path):
     # NFS implements a shared flock as a read lock. A write-only append
     # descriptor works on some local filesystems but fails with EBADF on NFS.
-    stream = Path(path).open('a+')
+    stream = Path(path).open('a+')  # noqa: SIM115 - lock must survive exec
     try:
         fcntl.flock(stream, fcntl.LOCK_SH | fcntl.LOCK_NB)
         os.set_inheritable(stream.fileno(), True)
@@ -113,8 +113,14 @@ def preflight(argv):
     # Keep the shared descriptor across exec until each trainer rank exits.
     _PRODUCER_LOCK = acquire_producer_lock(ready['producer_writer_lock'])
     runtime = Path(__file__).resolve().parent
-    if set(ready['runtime_files']) != {'pilot_verified_sft.py', 'pilot_sft.py', 'sab_sft.py'}:
-        raise ValueError('all three training entry files must be pinned')
+    runtime_names = {'pilot_verified_sft.py', 'pilot_sft.py', 'sab_sft.py'}
+    resume = None
+    if os.environ.get('SDD_RESUME_SPEC'):
+        from pilot_resume import load_spec
+        resume = load_spec()
+        runtime_names.add('pilot_resume.py')
+    if set(ready['runtime_files']) != runtime_names:
+        raise ValueError('all training entry files must be pinned')
     for name, expected in ready['runtime_files'].items():
         if file_sha(runtime / name) != expected:
             raise ValueError(f'frozen training runtime changed: {name}')
@@ -132,7 +138,7 @@ def preflight(argv):
         raise ValueError('long-sequence training acceptance is missing')
     arm = os.environ['SDD_RECIPE_ARM']
     recipe = manifest['arms'][arm]
-    if any(value.startswith('--resume') for value in argv):
+    if any(value.startswith('--resume') for value in argv) and not resume:
         raise ValueError('this experiment starts from the original model; resume is not reconciled')
     if world not in (8, 16, 32, 64) or recipe['training_rows'] % 256:
         raise ValueError('unsupported pilot training budget')
@@ -140,6 +146,14 @@ def preflight(argv):
         '--model': ready['model']['model'], '--max_steps': str(recipe['optimizer_steps']),
         '--per_device_train_batch_size': '1', '--gradient_accumulation_steps': str(256 // world),
         '--dataset': str(manifest_path.parent / arm / 'part-0000.parquet')})
+    if resume:
+        if (resume['recipe_manifest_sha256'] != ready['recipe_manifest_sha256'] or
+                resume['max_steps'] != recipe['optimizer_steps'] or
+                ready.get('resume_spec_sha256') != resume['_spec_sha256']):
+            raise ValueError('resume and verified training contract disagree')
+        required.update({'--resume_from_checkpoint': resume['checkpoint'],
+                         '--resume_only_model': 'false', '--ignore_data_skip': 'false',
+                         '--load_args': 'false'})
     validate_argument_population(argv, required)
     for name, expected in required.items():
         if flag(argv, name) != str(expected):
@@ -155,6 +169,10 @@ def preflight(argv):
     if [item['path'] for item in files] != expected_paths or observed_paths != expected_paths:
         raise ValueError('training file population changed after verification')
     checked = verify_rank_files(manifest_path.parent, files, rank, world)
+    resume_checked = None
+    if resume:
+        from pilot_resume import verify_checkpoint_partition
+        resume_checked = verify_checkpoint_partition(resume, rank)
     model_files = sorted(ready['model']['files'].items())
     model_checked = {}
     for name, expected in model_files[rank::world]:
@@ -169,6 +187,9 @@ def preflight(argv):
               'training_ready_sha256': ready_sha, 'recipe_manifest_sha256': ready['recipe_manifest_sha256'],
               'recipe_verification_sha256': ready['recipe_verification_sha256'], 'arm': arm,
               'files': checked, 'model_files': model_checked, 'time': time.time()}
+    if resume:
+        report.update({'resume_spec_sha256': resume['_spec_sha256'],
+                       'resume_checkpoint_files': resume_checked, 'resume_step': resume['step']})
     path = output / f'input_guard.rank{rank}.json'
     if path.exists():
         raise ValueError('preflight evidence already exists; do not resume this run implicitly')

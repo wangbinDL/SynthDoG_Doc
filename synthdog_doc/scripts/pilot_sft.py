@@ -20,6 +20,9 @@ _INIT = None
 _ITER = None
 _LEDGER = None
 _EXPECTED_ROWS = None
+_RESUME = None
+_RNG_LOAD = None
+_DIAGNOSTIC_LIMIT = int(os.environ.get('SDD_DIAGNOSTIC_MICROBATCHES', '0'))
 
 
 def distributed_budget(recipe, world):
@@ -44,7 +47,7 @@ class TrainingLedger:
         self.seen = set()
         self.path = self.folder / f"consumed.rank{rank}.jsonl.gz"
         # A fresh experiment cannot silently append to evidence from another run.
-        self.stream = gzip.open(self.path, "xt", encoding="utf-8")
+        self.stream = gzip.open(self.path, "xt", encoding="utf-8")  # noqa: SIM115 - ledger owns this stream
         atexit.register(self.close)
 
     def record(self, metadata, supervised_tokens):
@@ -84,6 +87,10 @@ class TrainingLedger:
                   "supervised_tokens": self.supervised_tokens, "task_counts": dict(self.tasks),
                   "tail_repeats": self.repeats, "global_step": global_step,
                   "trace": str(self.path), "sha256": h.hexdigest(), "status": "consumption_complete"}
+        if hasattr(self, 'resume_prefix'):
+            result['inherited_rows'] = self.resume_prefix['rows']
+            result['new_rows'] = self.rows - self.resume_prefix['rows']
+            result['resume_spec_sha256'] = self.resume_spec['_spec_sha256']
         p = self.folder / f"consumption.rank{self.rank}.json"
         p.with_suffix(".tmp").write_text(json.dumps(result, indent=2))
         p.with_suffix(".tmp").replace(p)
@@ -117,28 +124,53 @@ def training_step(self, model, inputs, *args, **kwargs):
     if labels is None:
         raise ValueError("no labels in training microbatch")
     supervised = int((labels != -100).sum().item())
+    if _RESUME:
+        offset = _LEDGER.rows - _LEDGER.resume_prefix['rows']
+        expected = _LEDGER.resume_prefix['next_optimizer_ids']
+        if offset < len(expected) and metadata[0]['occurrence_id'] != expected[offset]:
+            raise ValueError('first resumed optimizer batch differs from the verified sequence')
+    evidence = None
+    if _LEDGER.rows < _DIAGNOSTIC_LIMIT:
+        from pilot_resume import tensor_fingerprints
+        evidence = {'row': _LEDGER.rows + 1, 'step_before_update': self.state.global_step,
+                    'id': metadata[0]['occurrence_id'], 'inputs': tensor_fingerprints(inputs)}
     loss = _STEP(self, model, inputs, *args, **kwargs)
     if not math.isfinite(float(loss.item())):
+        failure = {'status': 'nonfinite_training_microbatch', 'rank': _LEDGER.rank,
+                   'row': _LEDGER.rows + 1, 'step_before_update': self.state.global_step,
+                   'metadata': metadata, 'loss': str(float(loss.item())), 'input_evidence': evidence}
+        (_LEDGER.folder / f'failure.rank{_LEDGER.rank}.json').write_text(json.dumps(failure, indent=2))
         raise ValueError("nonfinite pilot training loss")
     _LEDGER.record(metadata, supervised)
+    if evidence is not None:
+        evidence['loss'] = float(loss.item())
+        with (_LEDGER.folder / f'inputs.rank{_LEDGER.rank}.jsonl').open('a') as stream:
+            stream.write(json.dumps(evidence) + '\n')
     return loss
 
 
 def dispatcher_iter(self):
-    if self.skip_batches:
+    if self.skip_batches and not _RESUME:
         raise ValueError("resume requires a separately reconciled consumption trace")
+    if _RESUME:
+        from pilot_resume import resumed_batches
+        iterator = resumed_batches(self, _LEDGER)
+        expected_rows = _EXPECTED_ROWS - _LEDGER.resume_prefix['rows']
+    else:
+        iterator = _ITER(self)
+        expected_rows = _EXPECTED_ROWS
     delivered = 0
-    for value in _ITER(self):
+    for value in iterator:
         delivered += 1
-        if delivered > _EXPECTED_ROWS:
+        if delivered > expected_rows:
             raise ValueError("stream contains more than the frozen per-rank budget")
         yield value
-    if delivered != _EXPECTED_ROWS:
-        raise ValueError(f"early distributed EOF: {delivered}/{_EXPECTED_ROWS}")
+    if delivered != expected_rows:
+        raise ValueError(f"early distributed EOF: {delivered}/{expected_rows}")
 
 
 def install():
-    global _COLLATOR, _STEP, _INIT, _ITER, _EXPECTED_ROWS
+    global _COLLATOR, _STEP, _INIT, _ITER, _EXPECTED_ROWS, _RESUME, _RNG_LOAD
     # Importing the repository entry installs its tested rank/worker sharding.
     import sab_sft  # noqa: F401
     import swift.dataloader.dispatcher as dispatcher
@@ -152,8 +184,22 @@ def install():
     if manifest["status"] != "frozen":
         raise ValueError("recipe is not frozen")
     _EXPECTED_ROWS, expected_steps, accumulation = distributed_budget(recipe, world)
+    if os.environ.get('SDD_RESUME_SPEC'):
+        from pilot_resume import file_sha, load_spec
+        _RESUME = load_spec()
+        if (_RESUME['max_steps'] != expected_steps or
+                _RESUME['recipe_manifest_sha256'] != file_sha(os.environ['SDD_RECIPE_MANIFEST'])):
+            raise ValueError('resume plan does not match the active dataset')
 
     class Completion(TrainerCallback):
+        def __init__(self, trainer):
+            self.trainer = trainer
+
+        def on_train_begin(self, args, state, control, **kwargs):
+            if _RESUME:
+                from pilot_resume import verify_restored_state
+                verify_restored_state(self.trainer, _LEDGER)
+
         def on_train_end(self, args, state, control, **kwargs):
             result = _LEDGER.finish(state.global_step, expected_steps)
             print("SDD_CONSUMPTION_COMPLETE", json.dumps(result), flush=True)
@@ -169,7 +215,20 @@ def install():
             raise ValueError("pilot requires two workers and a streaming dataset")
         folder = Path(self.args.output_dir) / "consumption"
         _LEDGER = TrainingLedger(folder, int(os.environ.get("RANK", "0")), _EXPECTED_ROWS)
-        self.add_callback(Completion())
+        if _RESUME:
+            from pilot_resume import restore_prefix
+            if (self.args.resume_from_checkpoint != _RESUME['checkpoint'] or
+                    self.args.ignore_data_skip or self.args.resume_only_model):
+                raise ValueError('full-state trainer resume is required')
+            restore_prefix(_LEDGER, _RESUME)
+        self.add_callback(Completion(self))
+
+    def rng_load(self, checkpoint):
+        result = _RNG_LOAD(self, checkpoint)
+        if _RESUME:
+            from pilot_resume import verify_restored_rng
+            verify_restored_rng(self, _LEDGER, checkpoint)
+        return result
 
     _COLLATOR = Template.data_collator
     Template.data_collator = data_collator
@@ -179,16 +238,18 @@ def install():
     Seq2SeqTrainer.__init__ = init
     _ITER = dispatcher.DataLoaderDispatcher.__iter__
     dispatcher.DataLoaderDispatcher.__iter__ = dispatcher_iter
+    _RNG_LOAD = Seq2SeqTrainer._load_rng_state
+    Seq2SeqTrainer._load_rng_state = rng_load
 
 
 if os.environ.get("SDD_RECIPE_MANIFEST"):
     install()
 
 if __name__ == "__main__":
-    from swift.cli.utils import try_use_single_device_mode
     from swift.cli.sft import try_init_unsloth
-    from swift.ray_utils import try_init_ray
+    from swift.cli.utils import try_use_single_device_mode
     from swift.pipelines import sft_main
+    from swift.ray_utils import try_init_ray
 
     try_use_single_device_mode()
     try_init_unsloth()
