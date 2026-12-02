@@ -6,6 +6,8 @@ C 组“合成整页＋布局＋文本、公式、表格裁块”已完成训练
 
 实时进度见[评测页面](https://mmdata-wb.iap.platform.shaipower.com/docintel/synthdog-doc/benchmark.html)。固定配置见[三组试点](pilot_three_arm.md)，验收细节见[C 训练验收](pilot_arm_c_acceptance_20261202.md)，此前结果见[B 完整评测](pilot_arm_b_results_20261130.md)。
 
+补充解释见[C 一阶段按公式页、文档类型与语言分组](pilot_arm_c_strata_20261202.md)。该分析沿用已保存的逐页分数，不新增评分或分组置信区间。
+
 ## 六项完整分数
 
 分数为 `((1 − text_edit) + formula_cdm + table_teds) / 3 × 100`，越高越好；三个分项分别使用自己的有效页分母。所有正式评测页、截断及评分回退均保留。
