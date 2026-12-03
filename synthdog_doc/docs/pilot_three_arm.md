@@ -15,6 +15,8 @@
 [评测页的三组配方表](https://mmdata-wb.iap.platform.shaipower.com/docintel/synthdog-doc/benchmark.html#pilot-training-data)列出各组的真实样本、合成整页、布局标注和三类裁块。每组训练一次，同一份最终权重分别做整页直出和预测框拼页。
 本轮不扩大正式合成生产。
 
+A 组在[第 12,500 步的输入核验](pilot_a16_prefix_12500_20261204.md)中已读到 125,445 张不同合成页；链接内列出 20 种语言或书写体系 × 9 类文档的实际页数。
+
 已核验的结果：[B 组完整六项评测与公式诊断（2026-11-30）](pilot_arm_b_results_20261130.md)、
 [C 组完整六项评测及 C−B 对照（2026-12-02）](pilot_arm_c_results_20261202.md)。
 [同一权重两种预测的生成量对照](pilot_stage_work_20261204.md)列出原模型、B、C 在三套评测上的实际输入条数、输出 token 和得分。C 在真实集直出为 85.18，预测框拼页为 82.76；后者生成的 token 是前者的 2.27 倍。
