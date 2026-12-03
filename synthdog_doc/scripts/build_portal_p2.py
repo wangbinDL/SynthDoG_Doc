@@ -14,8 +14,9 @@ from pilot_live_progress import display_time
 
 D = Path("/data/synthdog-doc")
 PAGES = [("p2.html", "第二阶段总览"), ("languages.html", "语言扩展"), ("datapool.html", "数据池"),
-         ("train.html", "训练数据"), ("benchmark.html", "模型评测"), ("evalset.html", "真实评测集"),
-         ("production.html", "批量生产")]
+         ("train.html", "训练数据"), ("noreuse.html", "不复用内容库"), ("final2m.html", "2M 数据集"),
+         ("final2m_v2.html", "2M v2"), ("benchmark.html", "模型评测"), ("evalset.html", "真实评测集"),
+         ("production.html", "批量生产"), ("layout.html", "布局框"), ("synthesis.html", "合成流程")]
 TYPE_ZH = {"ppt": "PPT", "exam": "试卷", "paper_single": "单栏论文", "paper_double": "双栏论文", "newspaper": "报纸",
            "magazine": "杂志", "book": "书籍", "textbook": "教材", "report": "研报"}
 
@@ -54,6 +55,7 @@ table.t td.n{{text-align:right;font-variant-numeric:tabular-nums}}
 .thumbs{{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}}
 .thumbs figure{{margin:0}} .thumbs img{{width:100%;border:1px solid var(--line);border-radius:6px;background:#fff}}
 .thumbs figcaption{{font-size:12px;color:var(--muted);text-align:center}}
+code{{overflow-wrap:anywhere}}
 {extra_css}
 </style>
 </head>
@@ -703,10 +705,11 @@ def build_benchmark(portal):
     else:
         real_html = "<p class='note'>真实评测集的标注完成后在此打分（7 个模型 + 标注自检 + 留一法）。</p>"
     comparison = three_dataset_table(M, real)
+    n_models = len([n for n in M if n != 'gt-oracle'])
     body = f"""
 <section><h1>模型评测</h1>
-<p class="sub">比较 7 个文档解析模型在官方 OmniDocBench、多语言合成、多语言真实三套评测集上的表现，并跟踪 Qwen3.5-4B 微调前后的变化。</p>
-<div class="kpis"><div class="kpi"><b>1980</b>合成评测页（22 语 × 9 类，按成像分支分层）</div><div class="kpi"><b>7</b>个模型</div>
+<p class="sub">比较 {n_models} 个文档解析模型在官方 OmniDocBench、多语言合成、多语言真实三套评测集上的表现，并跟踪 Qwen3.5-4B 微调前后的变化。</p>
+<div class="kpis"><div class="kpi"><b>1980</b>合成评测页（22 语 × 9 类，按成像分支分层）</div><div class="kpi"><b>{n_models}</b>个模型</div>
 <div class="kpi"><b>{M['gt-oracle']['overall']:.2f}</b>标注自检分（拿标注当答案打分，验证流程）</div><div class="kpi"><b>{best:.2f}</b>最佳综合分（{e(best_name)}）</div></div></section>
 <section><h2>三套评测集总览</h2>{comparison}</section>
 <section><h2>总表（合成集）</h2>{main_tbl}
@@ -723,7 +726,7 @@ def build_benchmark(portal):
 <li>MinerU2.5-Pro（1.2B）：官方两阶段（版面 → 逐块识别），vLLM 服务，1×H100。</li>
 <li>PaddleOCR-VL-1.6（0.9B）：PP-DocLayoutV3 版面 + 逐区域识别的两阶段复现（阅读顺序用 XY-cut，不是官方排序模型，偏保守）。</li>
 <li>Qwen3.5-4B：不开 thinking、repetition penalty 1.1、4MP；Qwen3.8-27B：开 thinking、不加 penalty、4MP。</li>
-<li>GPT-6-Astra / GPT-6.1-Sol / Claude Opus 5.5：统一的多语种整页 Markdown 提示词（要求原文照录、不翻译、保留本地数字，RTL 先右栏），effort = medium。</li></ul></div>
+<li>{' / '.join(e(M[n]['display']) for n in names if n not in ('MinerU2.5-Pro', 'PaddleOCR-VL-1.6', 'Qwen3.5-4B', 'Qwen3.8-27B', 'gt-oracle'))}：同一套多语种整页 Markdown 提示词（要求原文照录、不翻译、保留本地数字，RTL 先右栏），effort = medium、输出上限 16000 token。</li></ul></div>
 <div class="card"><h3>口径要点</h3><ul>
 <li>页眉、页脚、页码按 OmniDocBench 规则不计分；图注照常转写。</li>
 <li>修正了合成标注中关系字段名（relation → relation_type）与官方不一致的问题，否则评分器报错。</li>
@@ -811,9 +814,176 @@ def build_production(portal):
     page(portal, "production.html", "批量生产", body)
 
 
+def build_noreuse(portal):
+    """The no-reuse content library and its 10 % pilot (packs-1129): what was built, the acceptance checks, cost."""
+    import collections  # noqa: PLC0415
+    P = D / "packs-1129"
+
+    def load(rel, default=None):
+        f = P / rel
+        return json.loads(f.read_text(encoding="utf-8")) if f.exists() else default
+    LJ = json.loads((D / "portal_src/languages.json").read_text())["languages"]
+    Lz = {r["code"]: r["zh"] for r in LJ}
+    langs = "en,zh-Hans,hi,es,ar,fr,bn,pt,id,ur,ru,de,ja,vi,ko,zh-Hant,tr,fa,th,it".split(",")
+    V = load("results/verify_v2.json", {})
+    old = load("results/reuse_prod200k_111.json", {})
+    dup = load("results/dup_detail_v2.json", {})
+    audit = (load("results/audit_v2.json", {}) or {}).get("summary", {})
+    excl = load("plan/exclude_eval_v2.stats.json", {})
+    summ = load("plan/plan_v1.summary.json", {})
+    idx = json.loads((portal / "p2/noreuse/index.json").read_text(encoding="utf-8"))
+    C2 = D / "content_v2"
+
+    def count(lg, k):
+        f = C2 / lg / f"{k}.jsonl"
+        return sum(1 for _ in open(f, encoding="utf-8")) if f.exists() else 0
+    kinds = [("paper", "论文"), ("exam", "试卷"), ("ppt", "PPT"), ("report", "研报"), ("lesson", "教材"),
+             ("feature", "杂志专题")]
+    lib_rows, lib_tot = [], collections.Counter()
+    for lg in langs:
+        n = {k: count(lg, k) for k, _ in kinds}
+        news = sum(1 for x in open(C2 / lg / "news.jsonl", encoding="utf-8") if '"is_news": false' not in x)
+        lib_tot.update(n)
+        lib_tot["news"] += news
+        lib_rows.append([f"<b>{e(Lz.get(lg, lg))}</b>", e(lg)] + [f"{n[k]:,}" for k, _ in kinds] + [f"{news:,}"])
+    lib_tbl = table(["语言", "代码"] + [z for _, z in kinds] + ["新闻（改写后）"], lib_rows, num_cols=tuple(range(2, 9)))
+    # acceptance
+    rt, led = V.get("reuse_total", {}), V.get("ledger", {})
+    old_t = old.get("total", {})
+    ty_rows = []
+    for t, z in TYPE_ZH.items():
+        a, b = (old.get("by_type") or {}).get(t, {}), (V.get("reuse") or {}).get(t, {})
+        ty_rows.append([f"<b>{z}</b>", f"{b.get('pages', 0):,}", fmt(a.get("dup_para_share"), 1, pct=True) + "%",
+                        f"<b>{fmt(b.get('dup_para_share'), 2, pct=True)}%</b>"])
+    ty_tbl = table(["版面", "试点页数", "旧做法：同规模重复率", "不复用版：重复率"], ty_rows, num_cols=(1, 2, 3))
+    occ = collections.Counter()
+    for r in dup.get("rows", []):
+        k = "template" if r["origin"] == "template" else ("phrase" if r["origin"] == "several_packs" else "pack")
+        occ[k] += r["pages"]
+    ex = {"template": [], "phrase": [], "pack": []}
+    for r in dup.get("rows", []):
+        k = "template" if r["origin"] == "template" else ("phrase" if r["origin"] == "several_packs" else "pack")
+        if len(ex[k]) < 4:
+            ex[k].append(f"{Lz.get(r['lang'], r['lang'])}·{TYPE_ZH.get(r['doc_type'], r['doc_type'])}："
+                         f"“{r['text'][:60]}”（{r['pages']} 页）")
+    dup_tbl = table(["来源", "出现次数", "例子"], [
+        ["版式自带的固定文字（考试时长、收稿日期、研报声明、“资料来源：某某证券”）", f"{occ['template']:,}",
+         "<br>".join(e(x) for x in ex["template"])],
+        ["不同的包写了同一句套话（“回答第 1–5 题，每题 2 分”）", f"{occ['phrase']:,}", "<br>".join(e(x) for x in ex["phrase"])],
+        ["同一个包内的重复（一份试卷两个大题用了同一句答题说明等）", f"{occ['pack']:,}", "<br>".join(e(x) for x in ex["pack"])]],
+        num_cols=(1,))
+    au_rows = []
+    for k, z in kinds + [("news", "新闻"), ("prose", "书籍正文")]:
+        a = audit.get(k, {})
+        au_rows.append([f"<b>{z}</b>", f"{a.get('paras', 0):,}", fmt(a.get("rate_self"), 2, pct=True) + "%",
+                        fmt(a.get("rate_legacy"), 2, pct=True) + "%", fmt(a.get("rate_eval"), 2, pct=True) + "%"])
+    au_tbl = table(["内容", "段落数", "库内近似重复", "与旧内容包近似重复", "与评测集近似重复"], au_rows, num_cols=(1, 2, 3, 4))
+    ex_n = collections.Counter()
+    rel_n = collections.Counter()
+    for lg, st in excl.items():
+        ex_n.update(st.get("eval_excluded") or {})
+        rel_n.update(st.get("eval_released_heading_only") or {})
+    zh_kind = dict(kinds + [("news", "新闻"), ("prose", "书籍正文")])
+    ex_txt = "、".join(f"{zh_kind.get(k, k)} {v}" for k, v in ex_n.most_common())
+    rel_txt = "、".join(f"{zh_kind.get(k, k)} {v}" for k, v in rel_n.most_common())
+    left = {lg: (summ.get(lg) or {}).get("_left", {}) for lg in langs}
+    # samples
+    strips_html = []
+    for s_ in idx["strips"]:
+        cells = "".join(f'<figure><a href="p2/noreuse/l/{p["name"]}.jpg" target="_blank"><img src="p2/noreuse/s/{p["name"]}.jpg" '
+                        f'loading="lazy" alt=""></a><figcaption>第 {int(p["page"] or 0) + 1} 页</figcaption></figure>'
+                        for p in s_["pages"])
+        strips_html.append(f'<div class="strip"><div class="sl">{e(TYPE_ZH.get(s_["doc_type"]))} · '
+                           f'{e(Lz.get(s_["lang"], s_["lang"]))}</div><div class="thumbs">{cells}</div></div>')
+    by = {(g["lang"], g["doc_type"]): g["name"] for g in idx["grid"]}
+    grid = []
+    for lg in langs:
+        grid.append([f"<b>{e(Lz.get(lg, lg))}</b><br><span class='note'>{e(lg)}</span>"] +
+                    [f'<a href="p2/noreuse/l/{by[(lg, t)]}.jpg" target="_blank"><img src="p2/noreuse/s/{by[(lg, t)]}.jpg" '
+                     f'loading="lazy" alt=""></a>' if (lg, t) in by else "—" for t in TYPE_ZH])
+    grid_tbl = table(["语言"] + list(TYPE_ZH.values()), grid)
+    ends = V.get("documents_ended_at_unplaceable_item") or {}
+    body = f"""
+<section><h1>不复用内容库：每段文字只印一次</h1>
+<p class="sub">20 万页压测数据的文字来自每语种每类 20~40 个内容包，同一个包被反复排进几百页。这一版重做了内容库：每个内容包只排成一份文档（连续多页），每条新闻只上一次版，评测集里出现过的文字不进训练数据。先做 10% 试点（20 语 × 9 类 × 111 页 ≈ 2 万页），验证分配规则、新内容质量和查重流程，之后按同一流程放大。</p>
+<div class="kpis"><div class="kpi"><b>{V.get("pages", 0):,}</b>页试点，0 报错（目标 19,980）</div>
+<div class="kpi"><b>{fmt(rt.get("dup_para_share"), 2, pct=True)}%</b>段落在别处再次出现（旧做法同规模 {fmt(old_t.get("dup_para_share"), 1, pct=True)}%）</div>
+<div class="kpi"><b>{led.get("packs_in_two_documents", "—")} / {led.get("stories_on_two_pages", "—")}</b>同一个包进两份文档 / 同一条新闻上两次版</div>
+<div class="kpi"><b>$447</b>大模型费用（公开价量级，原估 $230）</div></div></section>
+<section><h2>做法：三件事</h2>
+<div class="grid g3"><div class="card"><h3>1. 一个包 = 一份文档</h3><p>旧做法每页随机抽一个包、只取几段，所以同一个包会出现在几百页上。现在一个包从第一页排到最后一页：这页放不下的段落（包括被截断的半段）顺延到下一页，排完即止。一份文档用完的包不会再给别的文档。</p></div>
+<div class="card"><h3>2. 每条新闻只上一次版</h3><p>报纸和杂志的简讯页从“新闻池”取稿。每个分片分到池子里互不相交的一份；一条新闻只要有任何一块印上了版面就作废，没印上的放回池子给下一页。</p></div>
+<div class="card"><h3>3. 账本可核对</h3><p>每页的元数据记下它属于哪份文档、哪个包、印了哪些段落和哪几条新闻。验收脚本拿账本对照计划，逐页核对“有没有印两次、有没有印了不该印的”。</p></div></div></section>
+<section><h2>验收结果</h2>
+<div class="grid g2"><div class="card"><h3>账本对照</h3><ul>
+<li>540 个分片全部到齐；印了 <b>{led.get("packs_printed", 0):,}</b> 个内容包、<b>{led.get("stories_printed", 0):,}</b> 条新闻。</li>
+<li>同一个包进两份文档：<b>{led.get("packs_in_two_documents")}</b>；同一条新闻上两次版：<b>{led.get("stories_on_two_pages")}</b>；印了计划外的包或新闻：<b>{led.get("pages_with_pack_not_planned_for_chunk", 0) + led.get("story_not_planned_for_chunk", 0)}</b>。</li>
+<li>页数比目标少 {V.get("pages_short_of_budget")} 页（0.3%），在书籍、双栏论文、杂志的 {V.get("chunks_short_of_budget")} 个分片：分到的内容排完了。</li>
+<li>{sum(ends.values())} 份文档遇到一张太宽的表或太高的图，任何一页都放不下，就此收尾；没印的部分作废，不挪给别的文档。</li></ul></div>
+<div class="card"><h3>重复率怎么算</h3><p>每页的正文块（不含页眉页脚、页码、图表），去掉空白差异、把数字统一成 0，长度 ≥ 40 字的算一段；同一种语言里，一段文字出现在不止一页上就算“重复”。旧做法的对照取 20 万页压测数据里每语种每类的前 111 页，规模和试点相同。</p></div></div>
+{ty_tbl}
+<h3 style="margin-top:18px">剩下的 {rt.get("dup_paras", 0):,} 次重复是什么</h3>
+<p class="note">没有一处是同一段内容被印了两次。真实文档里这些文字本来就会重复，我们保留了它们。</p>
+{dup_tbl}</section>
+<section><h2>新内容库</h2>
+<p class="sub">每种语言的内容包都是全新生成的：以全新的真实网页和 PDF 作为选题种子（每语约 2,400 条；英文只找到 799 条，不够的用 PDF 种子补），论文用 DeepSeek-v4.1-Flash，其余用 GPT-6.1-Sol。新闻来自 CommonCrawl 新闻网页，去重后每语 6,000 条，由 GPT-6.1-Sol 编辑成报纸稿。书籍正文来自 FinePDFs 真实 PDF（每语 600 篇），同一种语言里重复出现的样板段落只保留第一次。</p>
+{lib_tbl}
+<p class="note">试卷每语 60 个：新试卷平均每份只排 2.8 页（原按 4 页估算），所以在 42 个的基础上补了 18 个。试点用剩的包留给下一批：每语论文约 9 个、试卷 0~9 个、其余 3~8 个；书籍正文约 560 篇。</p>
+<h3 style="margin-top:18px">生成时的质量把关</h3>
+<ul><li>每个包都按类型检查结构是否完整（论文的节数、参考文献，试卷的题目数，PPT 的页数等），不合格就重试，最后一次换模型。</li>
+<li>早期包常自称“虚构 / 假设”（PPT 35%、杂志 33%），提示词加了“写成真实文档”的要求，并把仍然自称虚构的 154 个包重新生成。</li>
+<li>少数种子网页是博彩、色情内容，会触发 Azure 内容审核：识别后不喂给模型（5,440 个种子中去掉 53 个）。</li>
+<li>DeepSeek 写论文偶尔漏一个括号，后面几节被嵌进前一节：自动修复，修不好的重新生成。另有 10 篇在节开头重抄了小节段落，渲染时只印一次，以后生成会直接拒收。</li></ul></section>
+<section><h2>查重：渲染之前先查文字</h2>
+{au_tbl}
+<p class="note">近似重复用 MinHash（字符 5-gram、Jaccard ≥ 0.6）。试卷说明、论文作者单位与参考文献、研报声明这类各家都一样的“体裁固定文字”另算，不计入上表。</p>
+<div class="card" style="margin-top:12px"><h3>和评测集隔开</h3><p>与合成评测集（bench900、bench1080）或真实评测集（release v1）有近似文字的内容，按下面的规则处理：撞上的是正文、或者长度 ≥ 80 字、或者来自真实评测集，整个包剔除（{ex_txt}）；只撞上“第一部分 选择题（10 分）”这类通用标题的放行（{rel_txt}）。</p></div></section>
+<section><h2>样张：一份文档的连续几页（点击看大图）</h2>
+<p class="note">同一份文档的页码连续、页眉一致；上一页没排完的段落从下一页开头接着排。报纸取同一分片的前几版，每版的新闻各不相同。</p>
+{"".join(strips_html)}</section>
+<section><h2>样张：每种语言 × 每类版面各一页</h2>{grid_tbl}</section>
+<section><h2>中途发现并修复的问题</h2><ul>
+<li>中文、日文、泰文页面里夹着的英文行不能换行（例如中文论文的英文参考文献），整段被挤出版面。修复后这类空白页从 33 页降到 0。</li>
+<li>中文正文里带下标的变量（λⱼ）会把整句话变成一个公式，宽到任何一栏都放不下。现在只把变量本身转成公式。</li>
+<li>同一类型不同分片里的页面名字会重复：页面名改为带上分片号。</li>
+<li>研报的图表标题、教材的概念图、PPT 的照片在同一份文档的不同页上重复出现：都已改成每份文档只出现一次。</li></ul></section>
+<section><h2>成本与放大</h2>
+<div class="grid g2"><div class="card"><h3>这次的花费（公开价量级）</h3><ul>
+<li>新闻改写 $186：原始网页里非新闻较多，为了每语凑够可用新闻，共改写约 4.9 万篇。</li>
+<li>内容包 $153（含补的试卷与重新生成的包）；配图 $59；论文 / 研报的图表与公式补充 $50。</li>
+<li>渲染只用 CPU：3 台 64 核机器、每台 4~8 分钟；产物 15 GB。</li></ul></div>
+<div class="card"><h3>放大到 20 万页要准备什么</h3><ul>
+<li>大模型费用按每页约 $0.022 线性估算，约 $4,000~4,500。</li>
+<li>选题种子要扩充：10 倍规模下每语约需 2,900 条，目前约 2,400 条，英文只有 799 条。</li>
+<li>每语新闻需要约 1.6 万条可用稿，书籍正文需要约 3,700 篇 PDF；当前新闻池每语 6,000 条，需要重新抓取。</li></ul></div></div>
+<p class="note">产物：JFS <code>processed/synthdog_doc/noreuse_pilot/v2/shards/*.parquet</code>（540 个分片，格式同 <a href="train.html">训练数据</a> 页，元数据多一个 <code>stream</code> 字段）；内容库在 <code>/data/synthdog-doc/content_v2</code>。</p></section>
+"""
+    page(portal, "noreuse.html", "不复用内容库", body, extra_css=(
+        "table.t td img{width:104px;border:1px solid var(--line);border-radius:4px;background:#fff}"
+        ".strip{margin:14px 0}.strip .sl{font-weight:600;margin-bottom:6px}"
+        ".strip .thumbs{grid-template-columns:repeat(auto-fill,minmax(130px,1fr))}"))
+
+
 def build_p2(portal):
     def load(path):
         return json.loads(path.read_text()) if path.exists() else None
+    nv = load(D / "packs-1129/results/verify_v2.json") or {}
+    no = load(D / "packs-1129/results/reuse_prod200k_111.json") or {}
+    man = load(D / "scale-2m/dataset/manifest.json")              # the 2M run (final2m.html, build_final_portal.py)
+    fst = load(portal / "p2/final2m/stats.json") or {}
+    f2m = "" if not man else (
+        f'<div class="card"><h3><a href="final2m.html">8. 2M 正式数据集</a></h3><p>20 语 × 9 类共 {man["pages_kept"]:,} 页'
+        f'（{len(man["waves"])} 批，两条车道并行约 32 小时）；内容包 / 新闻跨批重复 0，真实评测集长段落命中 0。'
+        + (f'三模型抽样评审 540 页均分 {fst["overall"]:.2f} / 5；' if fst.get("overall") else "")
+        + '已知问题：非拉丁语书籍正文来自 PDF 抽取、多有损坏，西文断词处的行级标注会并行（块级正确）。页面含样本浏览。</p></div>')
+    m2 = load(D / "scale-2m-v2/dataset/manifest.json")           # the 2M v2 dataset (final2m_v2.html)
+    f2m += "" if not m2 else (
+        f'<div class="card"><h3><a href="final2m_v2.html">9. 2M 数据集 v2</a></h3><p>{m2["pages_kept"]:,} 页。书籍正文换成 FineWeb-2 '
+        f'网页长文：乱码文档整篇剔除 {m2["drop_reasons"].get("book_text_garbled", 0):,} 页并补回；修三处引擎问题后重渲染约 122 万页'
+        '（合并行 5.4% → 0.13%，PPT 看不见的文字、试卷页眉压题都降到 0）。CCG 三家一致同意签发。</p></div>')
+    nr = (f"每个内容包只排成一份文档、每条新闻只上一次版。10% 试点 {nv.get('pages', 0):,} 页、0 报错；段落重复率 "
+          f"{(nv.get('reuse_total') or {}).get('dup_para_share', 0) * 100:.2f}%（旧做法同规模 "
+          f"{(no.get('total') or {}).get('dup_para_share', 0) * 100:.1f}%），剩下的主要是版式固定文字和套话。") if nv else "进行中。"
     syn = load(D / "bench/runs/bench1980/report.json")
     real = load(D / "bench/runs/real1591/report.json")
     prod = (load(D / "portal_src/production.json") or {}).get("run200k") or {}
@@ -853,6 +1023,8 @@ def build_p2(portal):
 <div class="card"><h3><a href="benchmark.html">4. 模型评测</a></h3><p>合成集（22 语 1980 页）：{ranking(syn)}。<br>真实集：{ranking(real)}。{rc}</p></div>
 <div class="card"><h3><a href="production.html">5. 批量生产</a></h3><p>Top-20 × 每语种 1 万页 = {prod.get('pages', 0):,} 页，4 台 64 核并行（256 路并发）{(prod.get('wall_max') or 0) / 60:.0f} 分钟、0 失败、{prod.get('core_sec_per_page', '—')} 核·秒 / 页；改写模型按任务选（论文 DeepSeek-Flash，试卷与新闻 GPT-6.1-Sol）。</p></div>
 <div class="card"><h3>6. 汇总 review</h3><p>本门户即汇总；review 通过后先合并 phase2，再合并 feat/real-evalset。</p></div>
+<div class="card"><h3><a href="noreuse.html">7. 不复用内容库</a></h3><p>{nr}</p></div>
+{f2m}
 </div></section>
 """
     page(portal, "p2.html", "第二阶段总览", body)
@@ -861,7 +1033,7 @@ def build_p2(portal):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--portal", default=str(D / "portal"))
-    ap.add_argument("--only", default="p2,languages,datapool,train,benchmark,production")
+    ap.add_argument("--only", default="p2,languages,datapool,train,noreuse,benchmark,production")
     a = ap.parse_args()
     portal = Path(a.portal)
     todo = a.only.split(",")
@@ -877,6 +1049,8 @@ def main():
         build_benchmark(portal)
     if "production" in todo:
         build_production(portal)
+    if "noreuse" in todo:
+        build_noreuse(portal)
     print("built", todo)
 
 

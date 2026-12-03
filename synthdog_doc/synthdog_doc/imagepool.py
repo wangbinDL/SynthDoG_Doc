@@ -43,6 +43,22 @@ SECTION_TOPIC = {"National": "politics", "International": "politics", "World": "
                  "Local": "city", "Opinion": "people", "Entertainment": "culture"}
 
 
+_MISSING = None
+
+
+def path_exists(p):
+    """Path(p).exists(), or a lookup in SDD_MISSING_PATHS: a list, made once (scripts/scale2m/missing_paths.py), of the
+    photo-pool and pack-photo paths that do not exist. 60 render processes per worker checking 130k pool files each took
+    ~14 minutes at start-up on JuiceFS (2M v2 re-render)."""
+    global _MISSING
+    f = os.environ.get("SDD_MISSING_PATHS")
+    if not f:
+        return Path(p).exists()
+    if _MISSING is None:
+        _MISSING = set(Path(f).read_text(encoding="utf-8").split("\n")) - {""}
+    return str(p) not in _MISSING
+
+
 @lru_cache(maxsize=16)
 def pool(kind):
     idx = ASSET_DIR / kind / "index.jsonl"
@@ -55,7 +71,7 @@ def pool(kind):
                 continue
             if d.get("ok") is False:
                 continue
-            if Path(d["path"]).exists():
+            if path_exists(d["path"]):
                 rows.append(d)
     if not rows and kind in ("photo", "any"):
         rows = [{"path": str(p), "w": 0, "h": 0, "src": "synthdog_bg"} for p in sorted(SYNTHDOG_BG.glob("*.jp*g"))]

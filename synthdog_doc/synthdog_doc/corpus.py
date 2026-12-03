@@ -14,7 +14,30 @@ CORPUS_DIR = Path("/data/synthdog-doc/corpus")
 # /data copy elsewhere. Empty -> pages fall back to Wikipedia text.
 POOL_DIRS = [Path(p) for p in os.environ.get(
     "SDD_POOL_DIRS", "/mnt/wangbin02-jfs/processed/synthdog_doc/datapool/v1:/data/synthdog-doc/pool_prose").split(":") if p]
-CONTENT_DIR = Path("/data/synthdog-doc/content")
+CONTENT_DIR = Path(os.environ.get("SDD_CONTENT_DIR", "/data/synthdog-doc/content"))
+# templates that real publishers reuse too (localised labels, imprints, ads, broker disclosures): taken from the original
+# library when a newer content library does not carry its own copy
+LEGACY_CONTENT_DIR = Path("/data/synthdog-doc/content")
+TEMPLATE_KINDS = {"locale", "locale_x", "imprint", "ads", "ads2", "disclosures"}
+
+# No-reuse mode (stream.py): the content assignment of the page being built. Empty = random sampling (legacy mode).
+ALLOC = {}
+
+
+def set_alloc(a=None):
+    ALLOC.clear()
+    ALLOC.update(a or {})
+
+
+def streaming():
+    return ALLOC.get("mode") == "stream"
+
+
+def _kind_path(lang, kind, suffix=""):
+    p = CONTENT_DIR / lang / f"{kind}{suffix}.jsonl"
+    if not p.exists() and kind in TEMPLATE_KINDS:
+        return LEGACY_CONTENT_DIR / lang / f"{kind}{suffix}.jsonl"
+    return p
 # Documents of the real eval set (doc ids and URLs, one per line): never used as synthetic body text, so a model trained
 # on SynthDoG-Doc pages has not seen the eval pages' text.
 POOL_EXCLUDE = Path(os.environ.get("SDD_POOL_EXCLUDE", "/data/synthdog-doc/evalset/exclude_docs.txt"))
@@ -142,7 +165,9 @@ class Corpus:
             return False
         ends = len(re.findall(r"[.!?।۔؟。！？]", par))
         if ends == 0:
-            return False
+            # Thai ends sentences with a space, not a mark: a Thai paragraph without one is still prose when its
+            # phrases are spaced (this rule dropped most Thai book paragraphs until the 2M v2 top-up wave b28)
+            return bool(re.search(r"[\u0E00-\u0E7F]", par)) and len(par) >= 40 and par.count(" ") >= len(par) / 150
         return len(par) / ends >= (20 if cjk else 40)
 
     def pool_article(self, rng, min_chars=0):
@@ -225,13 +250,18 @@ def _deep_clean(o, lang):
     return o
 
 
-_HEDGE = re.compile(r"hypothetic|hipotétic|hypothétique|hypothetisch|гипотетическ|काल्पनिक|افتراضي|خيالي|فرضی|"
+_HEDGE = re.compile(r"hypothetic|hipotétic|hypothétique|hypothetisch|гипотетическ|काल्पनिक|افتراضي|خيالي|"
                     r"hipotetis|ficti|fiktiv|fictif|imaginär|imaginaire|imaginari|illustrative example|ilustrativ|"
                     r"illustratif|beispielhaft|نموذج(?:ا|ًا) إجرائي|"
                     # phase 2 languages
                     r"\billustrative\b|\bsimulated\b|for illustration|虚构|虛構|假设性|假設性|示意性|仅供示例|僅供示例|"
-                    r"架空|仮想の|想定上|가상의|허구|สมมติ|hư cấu|giả định|minh họa|kurgusal|varsayımsal|temsili|"
-                    r"fittizi|ipotetic|fikcyjn|hipotetyczn|fictief|illustratief|خیالی|فرضی", re.I)
+                    r"架空(?!送電|線|電線|地線|索道|ケーブル)|仮想の|想定上|가상의|허구|สมมติ(?!ฐาน)|hư cấu|"
+                    r"(?:doanh nghiệp|công ty|tổ chức|số liệu|dữ liệu|tình huống|kịch bản|trường hợp) giả định|"
+                    r"(?:số liệu|dữ liệu|kết quả|con số|giá trị|mô phỏng|tài liệu) (?:chỉ )?(?:mang tính )?minh họa|"
+                    r"chỉ (?:mang tính )?minh họa|kurgusal|varsayımsal|temsili|"
+                    r"fittizi|ipotetic|fikcyjn|hipotetyczn|fictief|illustratief|خیالی(?!\s*حص)|فرضی(?!ه|ا)", re.I)
+# (not matched: Thai "hypothesis", Persian "hypothesis / hypotheses", Urdu "imaginary part", Japanese overhead lines,
+#  Vietnamese "assume" / "illustrate" in ordinary use -- the words that otherwise reject sound academic text)
 _SENT_SPLIT = re.compile(r"(?<=[.!?।۔؟。！？])\s*")
 
 
@@ -278,11 +308,14 @@ _RESEARCH_FIG = re.compile(r"dataset|simulat|microscop|annotated|bounding box|de
 
 @lru_cache(maxsize=64)
 def packs(lang, kind):
-    rows = [_deep_clean(r, lang) for r in _read_jsonl(CONTENT_DIR / lang / f"{kind}.jsonl")]
-    photos = {d.get("_idx"): d.get("photos") or [] for d in _read_jsonl(CONTENT_DIR / lang / f"{kind}_photos.jsonl")}
+    from .imagepool import path_exists   # (imported here: imagepool is not needed by every corpus user)
+    rows = [_deep_clean(r, lang) for r in _read_jsonl(_kind_path(lang, kind))]
+    pids = {r.get("_idx"): r.get("_pid") for r in rows}
+    photos = {d.get("_idx"): d.get("photos") or [] for d in _read_jsonl(_kind_path(lang, kind, "_photos"))
+              if not d.get("_pid") or d.get("_pid") == pids.get(d.get("_idx"))}
     if photos:
         for r in rows:
-            ph = [p for p in photos.get(r.get("_idx"), []) if Path(p.get("path", "")).exists()
+            ph = [p for p in photos.get(r.get("_idx"), []) if path_exists(p.get("path", ""))
                   and not (kind in ("news", "feature", "ppt") and _RESEARCH_FIG.search(p.get("subject", "")))
                   and _text_ok(p.get("path"), lang)]
             r["_photos"] = [dict(p, caption=clean_text(p.get("caption", ""), lang)) for p in ph]
@@ -301,16 +334,36 @@ def packs(lang, kind):
                                                                  ensure_ascii=False))) < 2] or rows
         rows = [_strip_hedges(r) for r in rows]
         # merge second-pass consistency enrichment (pack_enrich.py) by _idx
-        ext = {d.get("_idx"): d for d in _read_jsonl(CONTENT_DIR / lang / f"{kind}_x.jsonl")}
+        pids = {r.get("_idx"): r.get("_pid") for r in rows}
+        ext = {d.get("_idx"): d for d in _read_jsonl(_kind_path(lang, kind, "_x"))
+               if not d.get("_pid") or d.get("_pid") == pids.get(d.get("_idx"))}
         for r in rows:
             if r.get("_idx") in ext:
                 r["_x"] = _deep_clean(ext[r["_idx"]], lang)
+    if kind == "prose":
+        # book documents (no-reuse library): the same paragraph filters as the renderer's prose pool
+        cjk = lang in ("zh-Hans", "zh-Hant", "ja", "th")
+        out = []
+        for r in rows:
+            for sct in r.get("sections") or []:
+                sct["paras"] = [fix_punct(clean_text(normalize(x.replace("\u0640", "")), lang), lang)
+                                for x in sct.get("paras") or []
+                                if good_para(x, 40) and not is_english(x, lang) and Corpus._prose_ok(x, cjk)]
+            r["sections"] = [sct for sct in r.get("sections") or [] if sct["paras"]]
+            if r["sections"]:
+                out.append(r)
+        return out
     if kind in ("ads", "ads2"):
         flat = []
         for r in rows:
             flat += [a for a in (r.get("ads") or r.get("items") or []) if isinstance(a, dict)]
         return flat
     return rows
+
+
+@lru_cache(maxsize=64)
+def pack_index(lang, kind):
+    return {p.get("_idx"): p for p in packs(lang, kind)}
 
 
 MONTH_KEYS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October",

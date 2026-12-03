@@ -6,6 +6,8 @@ digit-heavy lines / short fragments dropped, markdown headings kept as section h
 to load in every renderer process:
 
   python3 build_prose_sample.py --pool /mnt/wangbin02-jfs/processed/synthdog_doc/datapool/v1 --max-docs 4000
+  # larger sample as the source of the 2M library's seeds and book documents (the renderers keep reading the small one)
+  python3 build_prose_sample.py --pool ... --max-docs 40000 --name prose_sample_2m.jsonl
 
 writes <pool>/<lang>/prose_sample.jsonl: {"doc_id","url","title","sections":[{"heading","paras":[...]}]}
 """
@@ -59,7 +61,7 @@ def paragraphs(text, cjk):
     return out
 
 
-def one(lang, pool, max_docs, seed):
+def one(lang, pool, max_docs, seed, name="prose_sample.jsonl"):
     path = Path(pool) / lang / "finepdfs_pages.parquet"
     if not path.exists():
         return lang, 0
@@ -98,7 +100,7 @@ def one(lang, pool, max_docs, seed):
         out.append({"doc_id": d, "url": v["url"], "title": title, "sections": sections})
         if len(out) >= max_docs:
             break
-    with open(Path(pool) / lang / "prose_sample.jsonl", "w", encoding="utf-8") as fh:
+    with open(Path(pool) / lang / name, "w", encoding="utf-8") as fh:
         for o in out:
             fh.write(json.dumps(o, ensure_ascii=False) + "\n")
     return lang, len(out)
@@ -110,10 +112,12 @@ def main():
     ap.add_argument("--max-docs", type=int, default=4000)
     ap.add_argument("--workers", type=int, default=12)
     ap.add_argument("--seed", type=int, default=20261128)
+    ap.add_argument("--name", default="prose_sample.jsonl")
+    ap.add_argument("--langs", default=None)
     a = ap.parse_args()
-    langs = sorted(p.name for p in Path(a.pool).iterdir() if p.is_dir())
+    langs = a.langs.split(",") if a.langs else sorted(p.name for p in Path(a.pool).iterdir() if p.is_dir())
     with ProcessPoolExecutor(a.workers) as ex:
-        futs = [ex.submit(one, lg, a.pool, a.max_docs, a.seed) for lg in langs]
+        futs = [ex.submit(one, lg, a.pool, a.max_docs, a.seed, a.name) for lg in langs]
         for f in as_completed(futs):
             print(*f.result(), flush=True)
     print("PROSE_DONE", flush=True)

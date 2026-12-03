@@ -33,10 +33,11 @@ def nice_ticks(lo, hi, n=5):
             step *= m
             break
     start = math.floor(lo / step) * step
+    nd = max(0, 2 - math.floor(math.log10(step)))   # decimals for this step: values like 2e-12 must not round to 0
     ticks = []
     t = start
     while t <= hi + step * 0.5:
-        ticks.append(round(t, 10))
+        ticks.append(round(t, nd))
         t += step
     return ticks
 
@@ -127,6 +128,8 @@ class Chart:
             lo = lo - (hi - lo) * 0.15
         ticks = nice_ticks(lo, hi * 1.05 if hi > 0 else hi)
         lo, hi = ticks[0], ticks[-1]
+        if hi <= lo:             # never divide by a zero span (ticks of tiny values once rounded to 0)
+            hi = lo + 1.0
         out = []
         if title:
             out.append(self._text(w / 2, fs * 1.1, title, size=fs * 1.15, weight=700))

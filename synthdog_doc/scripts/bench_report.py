@@ -13,10 +13,13 @@ import json
 from pathlib import Path
 
 ORDER = ["MinerU2.5-Pro", "PaddleOCR-VL-1.6", "Qwen3.5-4B", "Qwen3.8-27B", "gpt-6.1-sol", "gpt-6-astra",
-         "claude-opus-5-5-pretrain", "gt-oracle"]
+         "claude-opus-5-5-pretrain", "step-5-ga-alpha-c-261120", "Step-5-preview-pretrain",
+         "gt-oracle"]
 DISPLAY = {"MinerU2.5-Pro": "MinerU2.5-Pro", "PaddleOCR-VL-1.6": "PaddleOCR-VL-1.6", "Qwen3.5-4B": "Qwen3.5-4B",
            "Qwen3.8-27B": "Qwen3.8-27B", "gpt-6.1-sol": "GPT-6.1-Sol", "gpt-6-astra": "GPT-6-Astra",
-           "claude-opus-5-5-pretrain": "Claude Opus 5.5", "gt-oracle": "GT（自检）"}
+           "claude-opus-5-5-pretrain": "Claude Opus 5.5",
+           "step-5-ga-alpha-c-261120": "Step-5 GA（261120）",
+           "Step-5-preview-pretrain": "Step-5 Preview", "gt-oracle": "GT（自检）"}
 
 
 # leave-one-out GT variants (real eval set): job "<model>__<variant>" scored against the GT rebuilt without one

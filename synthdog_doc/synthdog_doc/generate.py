@@ -121,7 +121,7 @@ async def _run_jobs(R, jobs, out_dir, version, do_degrade, overlay, keep_html, s
                 return m
             except Exception as e:  # noqa: BLE001
                 err = f"{type(e).__name__}: {e}"
-                tb = traceback.format_exc(limit=4)
+                tb = traceback.format_exc(limit=-8)
         return {"name": name, "error": err, "tb": tb}
     return await asyncio.gather(*[one(j) for j in jobs])
 
@@ -162,6 +162,37 @@ def _write_shard(rows, out_dir, tag):
     tmp.rename(d / f"{tag}.parquet")
 
 
+def _plan_worker(args):
+    """No-reuse mode: one plan chunk = one shard; units are rendered in order (stream.py)."""
+    chunk, out_dir, version, do_degrade, concurrency, opts = args
+    from . import stream  # noqa: PLC0415
+    try:
+        import cv2  # noqa: PLC0415
+        cv2.setNumThreads(1)
+    except Exception:  # noqa: BLE001
+        pass
+    tag = chunk["tag"]
+    parquet = opts.get("format") == "parquet"
+    if parquet and (Path(out_dir) / "shards" / f"{tag}.parquet").exists():
+        return [{"name": tag, "skipped": True}]
+    sink = [] if parquet else None
+    try:
+        R = _renderer(concurrency, opts.get("shot", "png"))
+        res = _P["loop"].run_until_complete(stream.run_chunk(R, chunk, version, finalize, sink, do_degrade, out_dir))
+    except Exception:  # noqa: BLE001
+        try:
+            _P["loop"].run_until_complete(_P["R"].__aexit__(None, None, None))
+        except Exception:  # noqa: BLE001
+            pass
+        _P["R"] = None
+        raise
+    if any(m.get("error") for m in res) and _P["R"] is not None:
+        _P["R"].pages = RECYCLE_PAGES
+    if sink:
+        _write_shard(sink, out_dir, tag)
+    return res
+
+
 def _worker(args):
     jobs, out_dir, version, do_degrade, overlay, concurrency, keep_html = args[:7]
     opts = args[7] if len(args) > 7 else {}
@@ -194,6 +225,17 @@ def _worker(args):
     return res
 
 
+def _die_with_parent():
+    """Pool workers exit with the main process (a kill -9 of the main process left them rendering until their result
+    pipe broke, racing the restarted run for the same shards)."""
+    try:
+        import ctypes
+        import signal
+        ctypes.CDLL("libc.so.6", use_errno=True).prctl(1, signal.SIGKILL)   # PR_SET_PDEATHSIG
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--types", default=",".join(DOC_TYPES))
@@ -214,35 +256,53 @@ def main():
                     help="files: 4 files per page; parquet: one zstd shard per chunk under <out>/shards/")
     ap.add_argument("--shot", choices=["png", "jpeg"], default="png")
     ap.add_argument("--max-tasks", type=int, default=4, help="chunks per worker process before it is replaced")
+    ap.add_argument("--plan", default=None, help="no-reuse mode: plan JSONL from scripts/content/plan_stream.py "
+                                                 "(one chunk per line; content root from SDD_CONTENT_DIR)")
+    ap.add_argument("--plan-part", default="0/1", help="k/N: render chunks k, k+N, ... of the plan")
     a = ap.parse_args()
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
-    jobs = [(t, l, i, a.seed) for t in a.types.split(",") for l in a.langs.split(",")
-            for i in range(a.start, a.start + a.n)]
-    random.Random(0).shuffle(jobs)
-    chunks = [jobs[i:i + a.chunk] for i in range(0, len(jobs), a.chunk)]
     opts = {"persistent": a.persistent, "format": a.format, "shot": a.shot}
-    args = [(c, str(out), a.version, not a.no_degrade, a.overlay, a.concurrency, a.keep_html, opts) for c in chunks]
-    t0 = time.time()
-    n_ok = n_err = 0
-    logf = open(out / "_gen_log.jsonl", "a", encoding="utf-8")
-    if a.procs <= 1:
-        it = map(_worker, args)
+    if a.plan:
+        plan = [json.loads(x) for x in open(a.plan, encoding="utf-8") if x.strip()]
+        k, n = (int(v) for v in a.plan_part.split("/"))
+        plan = plan[k::n]
+        args = [(c, str(out), a.version, not a.no_degrade, a.concurrency, opts) for c in plan]
+        target = _plan_worker
     else:
-        pool = mp.get_context("spawn").Pool(a.procs, maxtasksperchild=a.max_tasks if a.max_tasks > 0 else None)
-        it = pool.imap_unordered(_worker, args)
+        jobs = [(t, l, i, a.seed) for t in a.types.split(",") for l in a.langs.split(",")
+                for i in range(a.start, a.start + a.n)]
+        random.Random(0).shuffle(jobs)
+        chunks = [jobs[i:i + a.chunk] for i in range(0, len(jobs), a.chunk)]
+        args = [(c, str(out), a.version, not a.no_degrade, a.overlay, a.concurrency, a.keep_html, opts) for c in chunks]
+        target = _worker
+    t0 = time.time()
+    n_ok = n_err = n_end = 0
+    # one log per plan part: several workers write into the same output directory
+    log_name = f"_gen_log_p{a.plan_part.replace('/', 'of')}.jsonl" if a.plan else "_gen_log.jsonl"
+    logf = open(out / log_name, "a", encoding="utf-8")
+    if a.procs <= 1:
+        it = map(target, args)
+    else:
+        pool = mp.get_context("spawn").Pool(a.procs, initializer=_die_with_parent,
+                                            maxtasksperchild=a.max_tasks if a.max_tasks > 0 else None)
+        it = pool.imap_unordered(target, args)
     for res in it:
         for m in res:
             logf.write(json.dumps({k: m.get(k) for k in ("name", "error", "sec", "n_blocks", "skipped", "render",
-                                                       "timing", "tb")}, ensure_ascii=False) + "\n")
+                                                       "timing", "tb", "stream", "chunk_stats", "doc_end", "left")},
+                                  ensure_ascii=False) + "\n")
             logf.flush()
             if m.get("error"):
                 n_err += 1
                 print("ERR", m["name"], m["error"], flush=True)
+            elif m.get("doc_end"):
+                n_end += 1                  # no-reuse mode: a document stopped at items no page can hold
             else:
                 n_ok += 1
         print(f"progress ok={n_ok} err={n_err} elapsed={time.time() - t0:.0f}s", flush=True)
-    print(f"GEN_DONE ok={n_ok} err={n_err} sec={time.time() - t0:.0f}", flush=True)
+    print(f"GEN_DONE ok={n_ok} err={n_err}" + (f" doc_end={n_end}" if n_end else "") + f" sec={time.time() - t0:.0f}",
+          flush=True)
 
 
 if __name__ == "__main__":

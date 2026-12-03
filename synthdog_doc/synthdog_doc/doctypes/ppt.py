@@ -21,16 +21,29 @@ FIT1 = 'data-fit-lines="1" data-fit-min="0.45"'   # big KPI numbers shrink to st
 class SlidePage(Doc):
     def __init__(self, rng, lang, version=0):
         super().__init__("ppt", lang, rng, version)
-        pool = C.packs(lang, "ppt")
-        self.deck = rng.choice(pool) if pool else None
-        self.theme = rng.choice(THEMES)
-        self.pal = rng.choice(PALETTES)
+        AL = C.ALLOC if C.streaming() else None
+        if AL:
+            # no-reuse mode: one deck, every slide on exactly one page (stream.py); one theme per deck
+            self.deck = C.pack_index(lang, AL["pack_kind"])[AL["pack_idx"]]
+            dr = random.Random(AL["doc_seed"])
+            self.theme, self.pal = dr.choice(THEMES), dr.choice(PALETTES)
+        else:
+            pool = C.packs(lang, "ppt")
+            self.deck = rng.choice(pool) if pool else None
+            self.theme = rng.choice(THEMES)
+            self.pal = rng.choice(PALETTES)
         slides = (self.deck or {}).get("slides") or [{"layout": "title"}]
-        # weight content slides higher than title/closing (ODB slides are mostly content pages)
-        w = [0.35 if s.get("layout") in ("title", "closing", "section") else 1.0 for s in slides]
-        self.si = rng.choices(range(len(slides)), weights=w)[0]
+        if AL:
+            self.si = AL["items"][0]["si"] if AL.get("items") and AL["items"][0]["kind"] == "slide" else 0
+            self._src = AL["items"][0]["src"] if AL.get("items") else None
+            self.n_slides = len(slides)
+        else:
+            # weight content slides higher than title/closing (ODB slides are mostly content pages)
+            w = [0.35 if s.get("layout") in ("title", "closing", "section") else 1.0 for s in slides]
+            self.si = rng.choices(range(len(slides)), weights=w)[0]
+            self.n_slides = max(len(slides), self.si + 1) + rng.randint(0, 12)
+            self._src = None
         self.slide = slides[self.si]
-        self.n_slides = max(len(slides), self.si + 1) + rng.randint(0, 12)
         ctx_topics = ["education", "business", "politics", "education", "science", "technology", "people", "health",
                       "business", "industry", "science", "education"]
         self.topic = ctx_topics[int((self.deck or {}).get("_idx", 0) or 0) % len(ctx_topics)]
@@ -86,6 +99,8 @@ class SlidePage(Doc):
         lay = self.slide.get("layout", "bullets")
         self.has_logo = r.random() < 0.35 and lay not in ("title", "section", "closing", "quote")
         self.title_color = "#ffffff" if th in ("banner", "dark") else (pal[0] if r.random() < 0.7 else "#222")
+        if th == "banner" and lay in ("title", "section", "closing"):   # title below the band, on the white page
+            self.title_color = pal[0]                                     # (white was invisible; the photo title sets its own)
         cw = W - 2 * mx
         ch = H - content_top - self.u(10)
         fn = getattr(self, f"l_{lay}", self.l_bullets)
@@ -103,6 +118,8 @@ class SlidePage(Doc):
                                     self.tx(org, "footer", cls="ft", style=f"color:{fcol}")))
         if self.has_logo:
             parts.append(self.logo(W - mx - self.u(9) if not self.rtl else mx, self.u(2), org))
+        if self._src is not None:      # the slide is this page: mark it printed for the stream driver
+            parts.append(f'<div class="zone" data-src="{self._src}" style="left:0;top:0;width:1px;height:1px"></div>')
         return self.spec("".join(parts), self.css(), page_style=bg)
 
     def logo(self, x, y, org):
@@ -378,6 +395,9 @@ class SlidePage(Doc):
         s, r = self.slide, self.rng
         out = [self.title(mx, top, cw, th, s.get("title", ""))]
         photos = list((self.deck or {}).get("_photos") or [])
+        if C.streaming() and photos:
+            k = sum(1 for x in (self.deck.get("slides") or [])[:self.si] if x.get("layout") == "image_text")
+            photos = photos[k:k + 1]
         ph = r.choice(photos) if photos else A.pick(r, "photo", topic=self.topic, editorial=True)
         iw = cw * r.uniform(0.45, 0.55)
         ix = mx if (r.random() < 0.5) != self.rtl else mx + cw - iw
@@ -455,6 +475,12 @@ table.stbl tr:nth-child(even) td{{background:var(--rb);}}
 .eqrow{{display:flex;justify-content:center;margin:0.6em 0;font-size:{self.u(4.2):.1f}px;}}
 .katex{{direction:ltr;}}
 """
+
+
+def stream_items(rng, lang, version, doc_type):
+    """One item per slide, in deck order."""
+    deck = C.pack_index(lang, C.ALLOC["pack_kind"])[C.ALLOC["pack_idx"]]
+    return [{"kind": "slide", "si": i} for i in range(len(deck.get("slides") or []))]
 
 
 def make(rng, lang, version=0):

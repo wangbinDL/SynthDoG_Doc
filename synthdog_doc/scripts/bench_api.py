@@ -65,11 +65,11 @@ def transient_error(message):
         "upstream_error" in m and "upstream request failed" in m)
 
 
-def run_one(img, model, effort, max_tokens, timeout):
+def run_one(img, model, effort, max_tokens, timeout, key="main"):
     t0 = time.time()
     try:
         text, meta = llm.call(model, PROMPT, images=[img], max_tokens=max_tokens, effort=effort,
-                              timeout=timeout, retries=3)
+                              timeout=timeout, retries=3, key=key)
         stop = meta.get("stop")
         if str(stop).lower() in llm.REFUSAL_STOPS:
             status = "refused"
@@ -146,6 +146,7 @@ def main():
     ap.add_argument("--timeout", type=int, default=900)
     ap.add_argument("--concurrency", type=int, default=8)
     ap.add_argument("--out", required=True)
+    ap.add_argument("--key", default="main", help="modelproxy key profile (main / mid / post)")
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--repair-image-errors", action="store_true",
                     help="Repair only previous HTTP 400 image-size errors; never retry a model refusal.")
@@ -166,7 +167,7 @@ def main():
     t0 = time.time()
     stats = {}
     with ThreadPoolExecutor(a.concurrency) as ex:
-        futs = {ex.submit(run_one, path, a.model, a.effort, a.max_tokens, a.timeout): name
+        futs = {ex.submit(run_one, path, a.model, a.effort, a.max_tokens, a.timeout, a.key): name
                 for name, path in todo}
         for k, f in enumerate(as_completed(futs), 1):
             n = futs[f]

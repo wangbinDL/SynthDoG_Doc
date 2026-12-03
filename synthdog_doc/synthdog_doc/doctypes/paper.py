@@ -45,9 +45,15 @@ class PaperPage(Doc):
         super().__init__("paper_double" if double else "paper_single", lang, rng, version)
         self.double = double
         self.prof = _pick_profile(rng, double, self.fonts.script)
-        pool = C.packs(lang, "paper")
-        rich = [p for p in pool if p.get("_x")]
-        self.pack = rng.choice(rich or pool) if pool else _fallback_pack(lang, rng)
+        A = C.ALLOC if C.streaming() else None
+        if A:
+            # no-reuse mode: one pack = one paper over consecutive pages (stream.py)
+            self.pack = C.pack_index(lang, A["pack_kind"])[A["pack_idx"]]
+            role = "first" if A.get("page_i", 0) == 0 else "body"
+        else:
+            pool = C.packs(lang, "paper")
+            rich = [p for p in pool if p.get("_x")]
+            self.pack = rng.choice(rich or pool) if pool else _fallback_pack(lang, rng)
         self.x = self.pack.get("_x") or {}
         self.role = role or rng.choices(["first", "body", "last"], weights=[0.2, 0.6, 0.2])[0]
         self.meta.update(profile=self.prof, page_role=self.role, pack=self.pack.get("_idx"),
@@ -145,10 +151,22 @@ class PaperPage(Doc):
                     if e.get("follow_up"):
                         seq.append(("p_where", e["follow_up"]))
 
+        seen = set()
+
+        def key(t):
+            return re.sub(r"\s+", " ", str(t)).strip()
+
         for i, sec in enumerate(secs):
             seq.append(("h", (i + 1, None, sec.get("heading", ""))))
+            # some packs (DeepSeek, 8 of 1,380 papers of content_v2) repeat a section's subsection paragraphs as its
+            # introduction: a paragraph is printed once, under its subsection
+            in_subs = {key(q) for sub in sec.get("subsections") or [] if isinstance(sub, dict)
+                       for q in sub.get("paragraphs") or []}
             for j, ptxt in enumerate(sec.get("paragraphs") or []):
-                seq.append(("p", ptxt))
+                k = key(ptxt)
+                if not (len(k) >= 40 and (k in in_subs or k in seen)):
+                    seen.add(k)
+                    seq.append(("p", ptxt))
                 emit_eqs(i, j)
                 if j == 0:
                     for fi in fig_by_sec.get(i, []):
@@ -161,6 +179,9 @@ class PaperPage(Doc):
             for k, sub in enumerate(sec.get("subsections") or [], 1):
                 seq.append(("h", (i + 1, k, sub.get("heading", ""))))
                 for ptxt in sub.get("paragraphs") or []:
+                    if len(key(ptxt)) >= 40 and key(ptxt) in seen:
+                        continue
+                    seen.add(key(ptxt))
                     seq.append(("p", ptxt))
             if i >= 1 and tabs and len(used_tab) < len(tabs) and self.rng.random() < 0.6:
                 ti = len(used_tab)
@@ -274,6 +295,45 @@ class PaperPage(Doc):
             started = True
         return out
 
+    def stream_flow(self, items, col_w):
+        """No-reuse mode: render the document's unplaced items in order, each tagged with its source id."""
+        out = []
+        fi_src = {}
+        for it in items:
+            k, pay, src = it["kind"], it.get("pay"), it["src"]
+            if k == "tail":
+                out.append(B.tail_para(it))
+                continue
+            if k == "h":
+                i, sub, txt = pay
+                lvl = 2 if sub is None else 3
+                h = B.heading(self._sec_title(i, txt, sub), self.lang, level=lvl, cls=f"sh{lvl}", digits=False)
+            elif k == "hx":                     # acknowledgments / references headings
+                h = B.heading(pay, self.lang, level=2, cls="sh2" + (" refh" if it.get("ref") else ""))
+            elif k == "p":
+                h = self._para(pay, first=it.get("first", False))
+            elif k in ("p_lead", "p_where"):
+                cls = "bp first" if k == "p_where" else "bp"
+                h = B.para(pay, self.lang, cls=cls, hyph=self.hyph(),
+                           extra='data-kwn="1" data-eqlead="1"' if k == "p_lead" else 'data-eqwhere="1"')
+            elif k == "eq":
+                h = self._eq(pay, it["num"])
+            elif k == "fig":
+                h = self._fig(pay, it["num"], col_w * self.rng.uniform(0.8, 0.98))
+                if pay.get("_fi") is not None:
+                    fi_src[pay["_fi"]] = src
+            elif k == "tab":
+                h = self._tab(pay, it["num"])
+            elif k == "ref":
+                txt = pay
+                h = B.para(self.num(txt) if self.native_digits else txt, self.lang, cls="ref", cat="reference",
+                           split=True, hyph=self.hyph())
+            else:
+                continue
+            out.append(B.with_src(h, src))
+        self._fi_src = fi_src
+        return out
+
     def references(self):
         refs = self.pack.get("references") or []
         out = [B.heading(C.L(self.lang, "References", grp="paper"), self.lang, level=2, cls="sh2 refh")]
@@ -308,13 +368,18 @@ class PaperPage(Doc):
         bw = self.bw(s["body_role"])
         pk = self.pack
         x = self.x
-        journal = x.get("journal") or r.choice(C.locale(self.lang).get("journals") or ["Journal"])
-        vol = int(x.get("volume") or r.randint(3, 68))
-        issue = int(x.get("issue") or r.randint(1, 12))
-        year = int(x.get("year") or r.randint(2008, 2026))
-        first_page = int(x.get("first_page") or r.randint(2, 300))
-        n_pages = r.randint(10, 22)
-        rel = 0 if self.role == "first" else (n_pages - 1 if self.role == "last" else r.randint(1, n_pages - 2))
+        A = C.ALLOC if C.streaming() else None
+        dr = random.Random(A["doc_seed"]) if A else r      # one paper: same journal / volume / page numbering
+        journal = x.get("journal") or dr.choice(C.locale(self.lang).get("journals") or ["Journal"])
+        vol = int(x.get("volume") or dr.randint(3, 68))
+        issue = int(x.get("issue") or dr.randint(1, 12))
+        year = int(x.get("year") or dr.randint(2008, 2026))
+        first_page = int(x.get("first_page") or dr.randint(2, 300))
+        n_pages = dr.randint(10, 22)
+        if A:
+            rel = A.get("page_i", 0)
+        else:
+            rel = 0 if self.role == "first" else (n_pages - 1 if self.role == "last" else r.randint(1, n_pages - 2))
         page_no = first_page + rel
         parts = []
         # ---- running header / footer
@@ -422,7 +487,7 @@ class PaperPage(Doc):
                 fm.append(ab)
             parts.append(B.zone(mx, top, cw, 0, "".join(fm), zid="front", auto_h=True, cls="front"))
             front_id = "#front"
-            flow = self.build_flow(0.0, col_w)
+            flow = self.stream_flow(A["items"], col_w) if A else self.build_flow(0.0, col_w)
             # corresponding-author footnote as bottom float in first column
             em = (x.get("emails") or [""])[0] or f"{(pk.get('authors') or ['a'])[0].split()[-1].lower()}@univ.edu"
             if not em.split("@")[0].isascii():   # CJK / Thai names: e-mail local parts are ASCII in print
@@ -432,6 +497,8 @@ class PaperPage(Doc):
                    f"{C.L(self.lang, 'E-mail', grp='paper')}: {em}"
             flow.insert(0, f'<div class="fnote" data-place="bottom" data-col="0">' +
                         B.para(mail, self.lang, cls="fn", cat="page_footnote", split=False) + "</div>")
+        elif A:
+            flow = self.stream_flow(A["items"], col_w)
         elif self.role == "body":
             sf = r.uniform(0.05, 0.4)
             flow = self.build_flow(sf, col_w)
@@ -439,10 +506,11 @@ class PaperPage(Doc):
             sf = max(0.0, 1.0 - r.uniform(0.12, 0.3))
             flow = self.build_flow(sf, col_w)
         # the paper always ends with (acknowledgments +) references; they show up only if space remains
-        if self.x.get("acknowledgments") and r.random() < 0.6:
+        if not A and self.x.get("acknowledgments") and r.random() < 0.6:
             flow.append(B.heading(C.L(self.lang, "Acknowledgments", grp="paper"), self.lang, level=2, cls="sh2"))
             flow.append(self._para(self.x["acknowledgments"]))
-        flow += self.references()
+        if not A:
+            flow += self.references()
         # spanning float at page top for double-column body pages (figure*/table*)
         span_id = None
         if self.double and self.role == "body" and r.random() < 0.3:
@@ -451,7 +519,12 @@ class PaperPage(Doc):
             in_flow = [int(m) for b in flow for m in re.findall(r'data-fi="(\d+)"', b)]
             if figs and in_flow:
                 fi = min(in_flow)
-                sp = self._fig(dict(figs[fi], **({"_data": fd[fi]} if fi in fd else {})), fi + 1, cw * 0.75)
+                num = fi + 1
+                if A:   # keep the document's figure number and source id
+                    num = next((it["num"] for it in A["items"] if it["kind"] == "fig" and it["pay"].get("_fi") == fi), num)
+                sp = self._fig(dict(figs[fi], **({"_data": fd[fi]} if fi in fd else {})), num, cw * 0.75)
+                if A and getattr(self, "_fi_src", {}).get(fi) is not None:
+                    sp = B.with_src(sp, self._fi_src[fi])
                 flow = [b for b in flow if f'data-fi="{fi}"' not in b]   # never show the same figure twice
                 parts.append(B.zone(mx, top, cw, 0, sp, zid="spanfig", auto_h=True, cls="spanz"))
                 span_id = "#spanfig"
@@ -459,7 +532,7 @@ class PaperPage(Doc):
         bz = B.zone(mx, top, cw, H - mt - mb, "".join(flow), flow=True, cols=ncol, gap=f"{s['gap']:.1f}px",
                     rule=s["rule"], zorder=1, top_from=body_top_from,
                     gap_top=body_px * (1.6 if front_id else 1.0),
-                    balance=self.role == "last" and self.rng.random() < 0.6)
+                    balance=self.role == "last" and self.rng.random() < 0.6 and not A)
         if s.get("lineno"):
             start = 1 if self.role == "first" else r.randint(30, 600)
             bz = bz.replace('class="zone flow', f'data-lineno="{s["lineno"]}" data-lnstart="{start}" '
@@ -492,6 +565,7 @@ class PaperPage(Doc):
 .rhrow{{display:flex;justify-content:space-between;align-items:flex-end;height:100%;font-size:{body_px * 0.82:.2f}px;font-style:{ital};gap:1em;line-height:1.25;}}
 .hdrz.ruled .rhrow{{border-bottom:0.7px solid #333;padding-bottom:2px;}}
 .rh{{white-space:nowrap;overflow:hidden;text-overflow:clip;}}
+.rh wbr{{display:none;}}
 .pn,.rhpn{{font-size:{body_px * 0.9:.2f}px;}}
 .ptitle{{font-family:{f_head};font-size:{body_px * self.rng.uniform(1.6, 2.1):.2f}px;line-height:{self.lh(1.2)};font-weight:{bw};text-align:{'center' if self.rng.random() < 0.7 else 'start'};margin:0.2em 0 0.5em;color:{s['accent']};}}
 .authors{{text-align:center;font-size:{body_px * 1.05:.2f}px;margin-bottom:0.3em;}}
@@ -530,6 +604,35 @@ table.tbl tr:first-child th{{{thb}font-weight:{bw};}}
 .refh{{margin-top:0.6em;}}
 .arx{{transform:rotate(-90deg);transform-origin:left top;font-family:{self.fonts.stack('serif')};font-size:{body_px * 1.6:.1f}px;color:#777;white-space:nowrap;}}
 """
+
+
+def stream_items(rng, lang, version, doc_type):
+    """Ordered items of one paper: body (headings, paragraphs, equations, figures, tables with document-wide numbers),
+    then acknowledgments and references in one house style."""
+    p = PaperPage(rng, lang, doc_type == "paper_double", version)
+    items, n = [], {"fig": 0, "tab": 0, "eq": 0}
+    after_head = False
+    for kind, pay in p._blocks_from_pack():
+        it = {"kind": kind, "pay": pay}
+        if kind in n:
+            n[kind] += 1
+            it["num"] = n[kind]
+        if kind == "p" and after_head:
+            it["first"] = True
+        after_head = kind == "h"
+        items.append(it)
+    x = p.x
+    if x.get("acknowledgments") and rng.random() < 0.6:
+        items.append({"kind": "hx", "pay": C.L(lang, "Acknowledgments", grp="paper")})
+        items.append({"kind": "p", "pay": x["acknowledgments"], "first": True})
+    refs = p.pack.get("references") or []
+    if refs:
+        items.append({"kind": "hx", "pay": C.L(lang, "References", grp="paper"), "ref": True})
+        style = rng.choices(["bracket", "dot", "none"], weights=[4, 3, 1])[0]
+        for i, r_ in enumerate(refs, 1):
+            body = _REFLAB.sub("", str(r_)).strip()
+            items.append({"kind": "ref", "pay": {"bracket": f"[{i}] {body}", "dot": f"{i}. {body}", "none": body}[style]})
+    return items
 
 
 def make(rng, lang, double, version=0, role=None):

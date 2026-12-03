@@ -4,6 +4,7 @@ from .. import blocks as B
 from .. import corpus as C
 from ..doc import Doc
 from ..geometry import IN
+import random
 import re
 
 from ..textkit import _TO_LATIN, esc, words_html
@@ -28,11 +29,20 @@ THEMES = [("#0077b6", "#caf0f8", "#ff9f1c"), ("#2a9d8f", "#e9f5f2", "#e76f51"), 
 class TextbookPage(Doc):
     def __init__(self, rng, lang, version=0):
         super().__init__("textbook", lang, rng, version)
-        pool = C.packs(lang, "lesson")
-        self.pack = rng.choice(pool) if pool else None
+        AL = C.ALLOC if C.streaming() else None
+        if AL:
+            # no-reuse mode: one lesson over consecutive pages (stream.py): opener, body pages, exercise page
+            self.pack = C.pack_index(lang, AL["pack_kind"])[AL["pack_idx"]]
+        else:
+            pool = C.packs(lang, "lesson")
+            self.pack = rng.choice(pool) if pool else None
         subj = " ".join(str((self.pack or {}).get(k, "")) for k in ("unit_title", "lesson_title")).lower()
         self.topic = next((t for pat, t in SUBJ_TOPIC if re.search(pat, subj)), "education")
-        if version >= 3:
+        if AL:
+            nxt = next((it for it in AL.get("items") or [] if it["kind"] != "tail"), None)
+            self.role = "opener" if AL.get("page_i", 0) == 0 else (
+                "exercise" if nxt is not None and nxt["kind"] in ("exh", "exq") else "body")
+        elif version >= 3:
             self.role = rng.choices(["opener", "body", "exercise", "review"], weights=[0.28, 0.36, 0.18, 0.18])[0]
         else:
             self.role = rng.choice(["opener", "body", "exercise"])
@@ -51,7 +61,9 @@ class TextbookPage(Doc):
     def build(self):
         r = self.rng
         W, H = self.W, self.H
-        th = self.th = r.choice(THEMES)
+        AL = C.ALLOC if C.streaming() else None
+        # one lesson over several pages keeps its colour theme
+        th = self.th = (random.Random(AL["doc_seed"]) if AL else r).choice(THEMES)
         pk = self.pack or {}
         cp = C.corpus(self.lang)
         body_pt = r.uniform(10.5, 12.5)
@@ -140,10 +152,15 @@ class TextbookPage(Doc):
                 zones.append(B.zone(m, m * 0.5, cw, body_px * 1.8,
                                     f'<div class="trh" style="border-color:{th[0]}">'
                                     f'{B.span_text(pk.get("unit_title", ""), self.lang, "header", cls="trht")}</div>'))
-        secs = pk.get("sections") or [{"heading": s["heading"], "paragraphs": s["paras"][:2]}
-                                      for s in cp.wiki_article(r, 2000)["sections"][:3]]
+        AL = C.ALLOC if C.streaming() else None
+        secs = pk.get("sections") or ([] if AL else [{"heading": s["heading"], "paragraphs": s["paras"][:2]}
+                                                     for s in cp.wiki_article(r, 2000)["sections"][:3]])
         side, side_terms = [], []
-        if self.role != "exercise":
+        lines_after = None
+        if AL:
+            lines_after = self.role == "exercise"
+            flow += self.stream_flow(AL["items"], pk, secs, th, cw, H, body_px, lines_after, side_terms)
+        if not AL and self.role != "exercise":
             for si, sec in enumerate(secs):
                 flow.append(B.heading(f"{self.num(si + 1)}. {_strip_num(sec.get('heading', ''))}", self.lang, level=2, cls="tsh",
                                       style=f"color:{th[0]}"))
@@ -202,8 +219,9 @@ class TextbookPage(Doc):
                                      inner, th))
         # exercises of THIS lesson only (mixing other lessons made pages topic-incoherent); on exercise pages
         # every question gets ruled answer lines that share the leftover space (worksheet look)
-        ex_items = list(pk.get("exercises") or [])
-        lines_after = bool(ex_items) and (self.role == "exercise" or r.random() < 0.35)
+        ex_items = list(pk.get("exercises") or []) if not AL else []
+        if lines_after is None:
+            lines_after = bool(ex_items) and (self.role == "exercise" or r.random() < 0.35)
         pitch = float(round(body_px * 1.6))
         if ex_items:
             flow.append(B.heading(C.L(self.lang, "Exercises", grp="textbook"), self.lang, level=2, cls="tsh exh",
@@ -235,6 +253,73 @@ class TextbookPage(Doc):
         zones.append(bz)
         page_bg = r.choice(["#ffffff", "#ffffff", th[1], "#fffdf5"])
         return self.spec("".join(zones), self.css(body_px, th), page_style=f"background:{page_bg};")
+
+    def stream_flow(self, items, pk, secs, th, cw, H, body_px, lines_after, side_terms):
+        """No-reuse mode: the lesson's unplaced items in order, each tagged with its source id."""
+        r = self.rng
+        out = []
+        pitch = float(round(body_px * 1.6))
+        photos = list(pk.get("_photos") or [])
+        for it in items:
+            k, src = it["kind"], it["src"]
+            if k == "tail":
+                out.append(B.tail_para(it))
+                continue
+            if k == "tsh":
+                sec = secs[it["si"]]
+                h = B.heading(f"{self.num(it['si'] + 1)}. {_strip_num(sec.get('heading', ''))}", self.lang, level=2,
+                              cls="tsh", style=f"color:{th[0]}")
+            elif k == "tp":
+                h = B.para(secs[it["si"]]["paragraphs"][it["pi"]], self.lang, cls="tp", hyph=self.hyph())
+            elif k == "photo":
+                ph = photos[it["pi"]] if it["pi"] < len(photos) else None
+                if not ph:
+                    continue
+                h = B.figure(B.img(ph["path"], f"width:100%;max-width:{self.img_cap(ph):.0f}px;margin:0 auto;"
+                                               f"max-height:{H * 0.22:.0f}px;object-fit:contain;"
+                                               f"border-radius:{r.choice([0, 8, 16])}px;display:block"),
+                             ph.get("caption", ""), self.lang, cls="tfig", capcls="tcap")
+            elif k == "drawn":
+                h = self.timeline_fig(secs, cw) if it["fig"] == "timeline" else None
+                if not h and it.get("cmap", True):
+                    h = self.concept_map(pk, secs, cw)
+                if not h:
+                    continue
+            elif k == "kt":
+                sec = secs[it["si"]]
+                if self.margin_col:
+                    side_terms.extend(t for t in sec["key_terms"][:5] if t not in side_terms)
+                kt = " · ".join(sec["key_terms"])
+                h = (f'<div class="kt" style="border-color:{th[2]}">' +
+                     B.span_text(f"{C.L(self.lang, 'Key words', grp='textbook')}: {kt}", self.lang, "text_block",
+                                 cls="ktt") + "</div>")
+            elif k == "dyk":
+                h = self.box("dyk", C.L(self.lang, "Did you know?", grp="textbook"),
+                             B.para(pk["did_you_know"], self.lang, cls="tp", split=False), th)
+            elif k == "example":
+                ex = pk["example"]
+                inner = B.para(str(ex.get("problem", "")), self.lang, cls="tp", split=False) + \
+                    B.para(f"{C.L(self.lang, 'Solution', grp='textbook')}: {ex.get('solution', '')}", self.lang,
+                           cls="tp", split=False)
+                h = self.box("ex", C.L(self.lang, "Example", grp="textbook"), inner, th)
+            elif k == "activity":
+                act = pk["activity"]
+                inner = "".join(B.para(f"{self.num(i + 1)}. {s}", self.lang, cls="tp", split=False)
+                                for i, s in enumerate(act.get("steps") or []))
+                h = self.box("act", f"{C.L(self.lang, 'Activity', grp='textbook')}: {act.get('title', '')}", inner, th)
+            elif k == "exh":
+                h = B.heading(C.L(self.lang, "Exercises", grp="textbook"), self.lang, level=2, cls="tsh exh",
+                              style=f"background:{th[0]};color:#fff")
+            elif k == "exq":
+                q = pk["exercises"][it["qi"]]
+                h = B.para(f"{self.num(it['qi'] + 1)}. {_strip_num(q)}", self.lang, cls="tq", split=False)
+                if lines_after:
+                    h = (f'<div class="exqw">{h}<div class="wl" data-grow="{pitch:.2f}" '
+                         f'style="height:{pitch * 2:.1f}px"></div></div>')
+            else:
+                continue
+            out.append(B.with_src(h, src))
+        return out
 
     # ------------------------------------------------------------------ drawn figures (v6)
     def _svg_text(self, x, y, s, size, fill, weight=400, anchor="middle"):
@@ -429,6 +514,35 @@ table.kttbl td:first-child{{font-weight:700;color:{th[0]};white-space:nowrap;}}
 .tpn{{color:#fff;font-weight:800;font-size:{body_px:.1f}px;}}
 .katex{{direction:ltr;}}
 """
+
+
+def stream_items(rng, lang, version, doc_type):
+    """Ordered items of one lesson: sections (heading, paragraphs, one photo or drawn figure for the first two
+    sections, key words), then the did-you-know / example / activity boxes, then the exercises."""
+    pk = C.pack_index(lang, C.ALLOC["pack_kind"])[C.ALLOC["pack_idx"]]
+    secs = pk.get("sections") or []
+    photos = pk.get("_photos") or []
+    items, drawn = [], 0
+    for si, sec in enumerate(secs):
+        items.append({"kind": "tsh", "si": si})
+        for pi, _ in enumerate(sec.get("paragraphs") or []):
+            items.append({"kind": "tp", "si": si, "pi": pi})
+        if si < len(photos) and si < 2:
+            items.append({"kind": "photo", "pi": si})
+        elif version >= 6 and si < 2 and drawn < 1 + (si > 0):
+            # the concept map (also the fallback of an undrawable timeline) at most once per lesson
+            fig = "timeline" if si == 1 or rng.random() < 0.35 else "concept"
+            items.append({"kind": "drawn", "fig": fig, "cmap": not any(x.get("cmap") for x in items)})
+            drawn += 1
+        if sec.get("key_terms"):
+            items.append({"kind": "kt", "si": si})
+    for k in ("did_you_know", "example", "activity"):
+        if pk.get(k):
+            items.append({"kind": {"did_you_know": "dyk"}.get(k, k)})
+    if pk.get("exercises"):
+        items.append({"kind": "exh"})
+        items += [{"kind": "exq", "qi": i} for i in range(len(pk["exercises"]))]
+    return items
 
 
 def make(rng, lang, version=0):

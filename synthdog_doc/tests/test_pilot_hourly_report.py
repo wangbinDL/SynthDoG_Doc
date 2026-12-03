@@ -194,6 +194,75 @@ def test_collected_success_finishes_report_without_changing_watcher(retained):
     assert any(row[0].startswith('B：') for row in report['running'])
 
 
+def not_found_line(job):
+    return f'Error from server (NotFound): rjobs.rjob.brainpp.cn "{job}" not found\n'
+
+
+def bounded_stderr(fragment, final_line, size=3000):
+    padding = size - len(fragment) - 1 - len(final_line)
+    assert padding >= 0
+    return fragment + '\n' + '\n' * padding + final_line
+
+
+def test_complete_notfound_survives_the_watchers_clipped_stderr(retained):
+    s, config, ledger, _, pilot, receipt = retained
+    full = ''.join(not_found_line(f'ws-old-job-{i:04d}') for i in range(80))
+    full += not_found_line('ws-pilot-inference-b')
+    stderr = full[-3000:]
+    assert not stderr.startswith('Error from server')
+    s['platform_query_error']['stderr'] = stderr
+    original = json.loads(json.dumps(s))
+    projection, evidence = retained_success(s, config, ledger, NOW)
+    assert list(evidence) == ['eval_arm_b_retry1']
+    assert s == original
+    report = make_report(projection, pilot, {}, NOW, receipt)
+    assert not any(row[0].startswith('B：') for row in report['running'])
+
+
+@pytest.mark.parametrize('case', [
+    'fragment_only', 'short_tail', 'long_tail', 'forbidden_prefix', 'unknown_prefix',
+    'wrong_resource', 'trailing_forbidden', 'trailing_timeout', 'trailing_partial',
+])
+def test_clipped_stderr_never_proves_absence_from_partial_or_unknown_errors(retained, case):
+    s, config, ledger, _, _, _ = retained
+    fragment = 'ob.brainpp.cn "ws-clipped-job" not found'
+    final = not_found_line('ws-pilot-inference-b')
+    size = 3000
+    if case == 'fragment_only':
+        fragment = 'ob.brainpp.cn "ws-pilot-inference-b" not found'
+        final = not_found_line('ws-other-job')
+    elif case in ('short_tail', 'long_tail'):
+        size += -1 if case == 'short_tail' else 1
+    elif case == 'forbidden_prefix':
+        fragment = 'Error from server (Forbidden): access denied'
+    elif case == 'unknown_prefix':
+        fragment = 'unrecognized failure "ws-clipped-job" not found'
+    elif case == 'wrong_resource':
+        fragment = 'pods.rjob.brainpp.cn "ws-clipped-job" not found'
+    elif case == 'trailing_forbidden':
+        final += 'Error from server (Forbidden): access denied\n'
+    elif case == 'trailing_timeout':
+        final += 'context deadline exceeded\n'
+    elif case == 'trailing_partial':
+        final += 'Error from server (NotF'
+    s['platform_query_error']['stderr'] = bounded_stderr(fragment, final, size)
+    original = json.loads(json.dumps(s))
+    projection, evidence = retained_success(s, config, ledger, NOW)
+    assert evidence == {}
+    assert projection == s == original
+
+
+@pytest.mark.parametrize('first_line', ['', ' ', '\t'])
+def test_only_the_physical_first_line_can_be_a_clipped_notfound(retained, first_line):
+    s, config, ledger, _, _, _ = retained
+    fragment = first_line + '\nob.brainpp.cn "ws-clipped-job" not found'
+    s['platform_query_error']['stderr'] = bounded_stderr(
+        fragment, not_found_line('ws-pilot-inference-b'))
+    projection, evidence = retained_success(s, config, ledger, NOW)
+    assert evidence == {}
+    assert projection == s
+
+
 @pytest.fixture
 def retained_training(retained):
     s, config, ledger, path, _, _ = retained
