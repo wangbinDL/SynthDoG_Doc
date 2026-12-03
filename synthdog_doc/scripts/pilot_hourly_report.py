@@ -14,7 +14,7 @@ from pathlib import Path
 from pilot_live_progress import ARMS, accepted, display_time, failed, latest_attempt, project_progress
 
 LOCAL = dt.timezone(dt.timedelta(hours=8))
-REPORT_VERSION = 5
+REPORT_VERSION = 6
 RECIPES = {
     'A_real_synth': ('A：真实五任务 + 合成整页', 5197824, 20304),
     'B_synth': ('B：仅合成整页', 204288, 798),
@@ -42,8 +42,22 @@ def retained_success(snapshot, config, ledger, now):
     # Only a structured, exact NotFound response can use retained success.
     if not isinstance(error, dict) or not isinstance(error.get('stderr', ''), str):
         return projected, evidence
-    lines = [line.strip() for line in error.get('stderr', '').splitlines() if line.strip()]
+    stderr = error.get('stderr', '')
+    lines = stderr.splitlines()
     pattern = r'Error from server \(NotFound\): rjobs\.rjob\.brainpp\.cn "(ws-[a-z0-9-]+)" not found'
+    if lines and len(stderr) == 3000 and not re.fullmatch(pattern, lines[0]):
+        # The existing watcher stores stderr[-3000:], which can cut its first
+        # NotFound line. Only the physical first line can be clipped; do not
+        # discard blank lines before checking its exact standard-response suffix.
+        # The fragment itself never proves that its job is absent: each retained
+        # job must still have a separate, complete NotFound line below it.
+        fragment = re.search(r'"(ws-[a-z0-9-]+)" not found$', lines[0])
+        if fragment:
+            complete = ('Error from server (NotFound): rjobs.rjob.brainpp.cn '
+                        f'"{fragment[1]}" not found')
+            if len(lines[0]) < len(complete) and complete.endswith(lines[0]):
+                lines = lines[1:]
+    lines = [line.strip() for line in lines if line.strip()]
     matches = [re.fullmatch(pattern, line) for line in lines]
     if not error.get('returncode') or not lines or not all(matches):
         return projected, evidence
