@@ -15,6 +15,7 @@ import math
 from pathlib import Path
 
 from pilot_baseline_effects import baseline_effects_table
+from pilot_crop_localization_panel import crop_recall_table
 from pilot_live_progress import display_time
 from pilot_recipe_table import pilot_recipe_table
 
@@ -737,6 +738,7 @@ def three_dataset_table(synth, real):
     out += pilot_stage_comparison_table(pilot)
     out += pilot_cross_arm_table(pilot)
     out += pilot_real_language_table()
+    out += crop_recall_table(Path(__file__).resolve().parents[1] / 'docs', table)
     reference_path = D / 'portal_src/official_odb_reference.json'
     if reference_path.exists():
         refs = json.loads(reference_path.read_text())

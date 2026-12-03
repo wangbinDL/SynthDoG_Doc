@@ -1,0 +1,221 @@
+{
+  "datasets": {
+    "official": {
+      "gt_counts": {
+        "eligible:equation_isolated": 2066,
+        "eligible:table": 665,
+        "eligible:text_block": 16520,
+        "partly_clipped:equation_isolated": 1,
+        "partly_clipped:table": 0,
+        "partly_clipped:text_block": 41
+      },
+      "gt_sha256": "a45cd84b04ad8b793e775089640e6b681209abea33ead54c1828ddca35fae496",
+      "pages": 1651
+    },
+    "synthetic": {
+      "gt_counts": {
+        "eligible:equation_isolated": 411,
+        "eligible:table": 422,
+        "eligible:text_block": 29705,
+        "partly_clipped:equation_isolated": 0,
+        "partly_clipped:table": 0,
+        "partly_clipped:text_block": 1
+      },
+      "gt_sha256": "551f28d3777cbe59b5f37af34ad588ab78a69525f74e6ab128cb9e1ae925d0c3",
+      "pages": 1980
+    }
+  },
+  "models": {
+    "arm-b-v2": {
+      "datasets": {
+        "official": {
+          "all": {
+            "crops": 0,
+            "matched50": 0,
+            "matched75": 0,
+            "targets": 19251
+          },
+          "formula": {
+            "crops": 0,
+            "matched50": 0,
+            "matched75": 0,
+            "pages_with_targets": 313,
+            "targets": 2066
+          },
+          "table": {
+            "crops": 0,
+            "matched50": 0,
+            "matched75": 0,
+            "pages_with_targets": 458,
+            "targets": 665
+          },
+          "text": {
+            "crops": 0,
+            "matched50": 0,
+            "matched75": 0,
+            "pages_with_targets": 1492,
+            "targets": 16520
+          }
+        },
+        "synthetic": {
+          "all": {
+            "crops": 0,
+            "matched50": 0,
+            "matched75": 0,
+            "targets": 30538
+          },
+          "formula": {
+            "crops": 0,
+            "matched50": 0,
+            "matched75": 0,
+            "pages_with_targets": 219,
+            "targets": 411
+          },
+          "table": {
+            "crops": 0,
+            "matched50": 0,
+            "matched75": 0,
+            "pages_with_targets": 386,
+            "targets": 422
+          },
+          "text": {
+            "crops": 0,
+            "matched50": 0,
+            "matched75": 0,
+            "pages_with_targets": 1924,
+            "targets": 29705
+          }
+        }
+      },
+      "model_sha256": "ec1b464f1ad080ac9e884aa575511af6190cd160986dffc7badbf02301a78002"
+    },
+    "arm-c-v2": {
+      "datasets": {
+        "official": {
+          "all": {
+            "crops": 32299,
+            "matched50": 14209,
+            "matched75": 11351,
+            "targets": 19251
+          },
+          "formula": {
+            "crops": 1052,
+            "matched50": 814,
+            "matched75": 705,
+            "pages_with_targets": 313,
+            "targets": 2066
+          },
+          "table": {
+            "crops": 775,
+            "matched50": 570,
+            "matched75": 536,
+            "pages_with_targets": 458,
+            "targets": 665
+          },
+          "text": {
+            "crops": 30472,
+            "matched50": 12825,
+            "matched75": 10110,
+            "pages_with_targets": 1492,
+            "targets": 16520
+          }
+        },
+        "synthetic": {
+          "all": {
+            "crops": 44849,
+            "matched50": 29845,
+            "matched75": 25789,
+            "targets": 30538
+          },
+          "formula": {
+            "crops": 411,
+            "matched50": 411,
+            "matched75": 403,
+            "pages_with_targets": 219,
+            "targets": 411
+          },
+          "table": {
+            "crops": 422,
+            "matched50": 422,
+            "matched75": 422,
+            "pages_with_targets": 386,
+            "targets": 422
+          },
+          "text": {
+            "crops": 44016,
+            "matched50": 29012,
+            "matched75": 24964,
+            "pages_with_targets": 1924,
+            "targets": 29705
+          }
+        }
+      },
+      "model_sha256": "6254e7213ddc568e1c586d21ebfba7b3898d8a10a9bec4c6c4f49078a30b7972"
+    },
+    "original-v2": {
+      "datasets": {
+        "official": {
+          "all": {
+            "crops": 50472,
+            "matched50": 3747,
+            "matched75": 2669,
+            "targets": 19251
+          },
+          "formula": {
+            "crops": 317,
+            "matched50": 21,
+            "matched75": 9,
+            "pages_with_targets": 313,
+            "targets": 2066
+          },
+          "table": {
+            "crops": 1314,
+            "matched50": 173,
+            "matched75": 158,
+            "pages_with_targets": 458,
+            "targets": 665
+          },
+          "text": {
+            "crops": 48841,
+            "matched50": 3553,
+            "matched75": 2502,
+            "pages_with_targets": 1492,
+            "targets": 16520
+          }
+        },
+        "synthetic": {
+          "all": {
+            "crops": 51358,
+            "matched50": 7005,
+            "matched75": 4695,
+            "targets": 30538
+          },
+          "formula": {
+            "crops": 244,
+            "matched50": 45,
+            "matched75": 16,
+            "pages_with_targets": 219,
+            "targets": 411
+          },
+          "table": {
+            "crops": 2667,
+            "matched50": 107,
+            "matched75": 93,
+            "pages_with_targets": 386,
+            "targets": 422
+          },
+          "text": {
+            "crops": 48447,
+            "matched50": 6853,
+            "matched75": 4586,
+            "pages_with_targets": 1924,
+            "targets": 29705
+          }
+        }
+      },
+      "model_sha256": "785a22b5e0e42bce79d97df5c7ea8e3ca09d31a9886a83d862b760dd36d2c02d"
+    }
+  },
+  "plan_sha256": "fae5c01ce474a1e3ce92732f6dac5517d1392e0d69aaf285a29a17caf8ede4d7",
+  "protocol": "pilot_ocr_crop_recall_v1"
+}
