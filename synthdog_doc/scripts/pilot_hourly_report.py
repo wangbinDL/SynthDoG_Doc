@@ -12,10 +12,12 @@ import re
 import subprocess
 from pathlib import Path
 
+from pilot_hourly_pairs import ARMS as PAIR_ARMS
+from pilot_hourly_pairs import add_recipe_comparisons, audit_scores
 from pilot_live_progress import ARMS, accepted, display_time, failed, latest_attempt, project_progress
 
 LOCAL = dt.timezone(dt.timedelta(hours=8))
-REPORT_VERSION = 9
+REPORT_VERSION = 10
 RECIPES = {
     'A_real_synth': ('A：真实五任务 + 合成整页', 5197824, 20304),
     'B_synth': ('B：仅合成整页', 204288, 798),
@@ -293,7 +295,7 @@ def recorded_acceptances(snapshot, config, ledger):
     return evidence
 
 
-def make_report(snapshot, pilot, logs, now, acceptance_receipts=None, history_evidence=None):
+def make_report(snapshot, pilot, logs, now, acceptance_receipts=None, history_evidence=None, score_audit=None):
     acceptance_receipts = acceptance_receipts or {}
     history_evidence = history_evidence or {}
     # Hide unbound acceptance assertions before projecting the human-facing status.
@@ -310,13 +312,18 @@ def make_report(snapshot, pilot, logs, now, acceptance_receipts=None, history_ev
     progress = project_progress(projected, now)
     completed, running, remaining = [], [], []
     windows = {}
-    baseline_count = sum(score.get('status') == 'verified'
-                         for stage in pilot.get('baselines', {}).values()
-                         for score in stage.get('results', {}).values())
-    model_scores = {run['arm']: sum(score.get('status') == 'verified'
-                                   for stage in run.get('stages', {}).values()
-                                   for score in stage.get('results', {}).values())
-                    for run in pilot.get('runs', [])}
+    if pilot.get('schema_version') == 2:
+        scores = (score_audit or {}).get('scores', {})
+        baseline_count = len(scores.get('original', {}))
+        model_scores = {name: len(scores.get(key, {})) for key, (name, _) in PAIR_ARMS.items()}
+    else:
+        baseline_count = sum(score.get('status') == 'verified'
+                             for stage in pilot.get('baselines', {}).values()
+                             for score in stage.get('results', {}).values())
+        model_scores = {run['arm']: sum(score.get('status') == 'verified'
+                                       for stage in run.get('stages', {}).values()
+                                       for score in stage.get('results', {}).values())
+                        for run in pilot.get('runs', [])}
     score_count = sum(model_scores.values())
     completed.append(['原模型同配置基线', f'{baseline_count} / 6 项已核验发布'])
     for arm, letter in ARMS.items():
@@ -364,7 +371,7 @@ def make_report(snapshot, pilot, logs, now, acceptance_receipts=None, history_ev
         if count < 6 or not evaluation_complete:
             running.append([label, status, eta])
         if count < 6:
-            prerequisite = '已验收模型的推理、评分与配对比较' if trained else '本组训练完成及存点、数据消费验收'
+            prerequisite = '已验收模型的推理与评分' if trained else '本组训练完成及存点、数据消费验收'
             if historical:
                 prerequisite = '已有本次训练验收记录，待平台终态核对后确认推理与评分状态'
             remaining.append([label + f'剩余 {6 - count} 项评分', prerequisite, '开跑后按实际进度更新'])
@@ -392,6 +399,8 @@ def render(report, previous=None):
     title = 'Qwen3.5-4B 试点小时进度'
     intro = (f"观测时间：{display_time(report['observed_at'])}；生成时间：{display_time(report['generated_at'])}。"
              f"微调评分已核验 {report['verified_finetuned_scores']} / 18 项。")
+    if 'verified_recipe_comparisons' in report:
+        intro += f" 配方之间的配对比较另计，已核验 {report['verified_recipe_comparisons']} / 18 项。"
     if report['stale']:
         intro += ' 状态观测已过期，以下保留上次观测，不作当前运行判断。'
     body = '<h1>' + title + '</h1><p>' + html.escape(intro) + '</p>'
@@ -692,7 +701,9 @@ def publish(root, out, now=None, lookup_missing=None):
                 acceptance_receipts[letter] = json.loads(content)
                 acceptance_hashes[letter] = digest
         history = recorded_acceptances(snapshot, json.loads(config_raw), root / 'terminal_ledger_v1')
-        report = make_report(snapshot, pilot, logs, now, acceptance_receipts, history)
+        audit = audit_scores(root, pilot, now.isoformat())
+        report = make_report(snapshot, pilot, logs, now, acceptance_receipts, history, audit)
+        add_recipe_comparisons(root, report, pilot, json.loads(config_raw).get('actions', {}), audit)
         reference_evidence = add_official_reference(root, report, now)
         exposure = None if report['stale'] else verified_page_exposure(
             root, pilot.get('synthetic_page_audit'), latest_attempt(snapshot['tasks'], 'train_arm_a'),
