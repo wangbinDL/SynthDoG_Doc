@@ -19,9 +19,7 @@
 C 的训练消费与最终权重验收另见[C 训练验收快照](pilot_arm_c_acceptance_20261202.md)。
 当前微调评分完成 **12/18**，B/C 各六项，原模型六项基线另计；A 的最终训练及六项评测仍未完成。
 
-A 的 16 卡重训在[前 11,500 步的逐条核验（2026-12-03）](pilot_a16_prefix_11500_20261203.md)中已见到
-115,421 张不同合成页（共同训练集的 56.50%），对应 115,423 次读取。更早的[前 2,000 步核验](pilot_a16_prefix_audit_20261201.md)
-记录的是 19,945 次合成整页读取。两次都是同一次训练的累计记录，不能相加。最新步数见[试点进度页](https://mmdata-wb.iap.platform.shaipower.com/docintel/synthdog-doc/pilot-progress/latest.html)。
+A 的 16 卡重训在[前 12,000 步逐条核验](pilot_a16_prefix_12000_20261204.md)中已见到 **120,414 张不同合成页**，占共同合成训练页的 58.95%。3,072,000 条训练记录中有 120,416 次合成整页读取（3.92%）；合成整页贡献 8.95% 的监督输出 token。与[第 11,500 步](pilot_a16_prefix_11500_20261203.md)相比新增 4,993 张。最新训练步数见[试点进度页](https://mmdata-wb.iap.platform.shaipower.com/docintel/synthdog-doc/pilot-progress/latest.html)。
 
 2026-12-02（UTC+8）本轮记录汇总：A 训练采样于 12:58:45，C−B 配对任务已于 12:43:30 成功结束。
 
