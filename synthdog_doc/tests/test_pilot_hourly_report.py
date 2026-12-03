@@ -2,6 +2,7 @@
 import datetime as dt
 import hashlib
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -9,6 +10,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 from pilot_hourly_report import (  # noqa: E402
+    lookup_missing_job,
     make_report,
     publish,
     recorded_acceptances,
@@ -468,6 +470,58 @@ def test_unavailable_platform_preserves_bound_history_hint_without_promoting_suc
                    for row in report['completed'])
     row = next(row for row in report['running'] if row[0].startswith('B：'))
     assert row[1] == '已有与本次训练匹配的验收记录；平台终态本次未取到，待核对'
+
+
+@pytest.mark.parametrize('case', ['confirmed', 'unconfirmed', 'changed_receipt', 'new_attempt', 'short_tail'])
+def test_hourly_acceptance_omitted_from_truncated_batch(historical_acceptance, case):
+    s, config, ledger, _, pilot, receipts = historical_acceptance
+    s['tasks']['train_arm_b']['platform'] = {'phase': 'Succeeded'}
+    job = s['tasks']['accept_arm_b']['rjob']
+    if case == 'changed_receipt':
+        Path(config['actions']['accept_arm_b']['completion']).write_text('{}')
+    if case == 'new_attempt':
+        s['tasks']['accept_arm_b_retry1'] = {'rjob': 'ws-new-acceptance', 'platform': {'phase': 'Pending'}}
+    tail = bounded_stderr('ob.brainpp.cn "ws-clipped-job" not found',
+                          not_found_line(s['tasks']['eval_arm_b_retry1']['rjob']))
+    s['platform_query_error'] = {'returncode': 1, 'stderr': tail if case != 'short_tail' else tail[:-1]}
+    original = json.loads(json.dumps(s))
+    calls = []
+
+    def confirm(name):
+        calls.append(name)
+        return None if case == 'unconfirmed' else {'job': name, 'result': 'NotFound'}
+
+    projected, evidence = retained_success(s, config, ledger, NOW, confirm)
+    report = make_report(projected, pilot, {}, NOW, receipts)
+    completed = any(row[0].startswith('B：') and row[0].endswith('训练') for row in report['completed'])
+    assert completed == (case == 'confirmed')
+    assert calls == ([job] if case in ('confirmed', 'unconfirmed') else [])
+    if completed:
+        assert evidence['accept_arm_b']['direct_not_found'] == {'job': job, 'result': 'NotFound'}
+        assert not any(row[0].startswith('B：') for row in report['running'])
+    assert s == original
+
+
+@pytest.mark.parametrize('case', ['collected', 'wrong_job', 'forbidden', 'mixed', 'running', 'timeout'])
+def test_direct_lookup_requires_a_single_exact_notfound(monkeypatch, case):
+    job = 'ws-pilot-accept-b'
+    missing = not_found_line(job).encode()
+    outputs = {'collected': (1, b'', missing), 'wrong_job': (1, b'', not_found_line('ws-other').encode()),
+               'forbidden': (1, b'', b'Forbidden\n'), 'mixed': (1, b'', missing + b'Forbidden\n'),
+               'running': (0, b'rjob/' + job.encode(), b'')}
+
+    def run(argv, **kwargs):
+        assert argv == ['brainctl', 'get', 'rjob', job, '-n', 'shai-core', '-o', 'name']
+        if case == 'timeout':
+            raise subprocess.TimeoutExpired(argv, kwargs['timeout'])
+        return subprocess.CompletedProcess(argv, *outputs[case])
+
+    monkeypatch.setattr(subprocess, 'run', run)
+    evidence = lookup_missing_job(job)
+    if case == 'collected':
+        assert evidence['job'] == job and evidence['stderr_sha256'] == hashlib.sha256(missing).hexdigest()
+    else:
+        assert evidence is None
 
 
 @pytest.mark.parametrize('case', ['new_train', 'new_accept', 'changed_receipt', 'wrong_arm',

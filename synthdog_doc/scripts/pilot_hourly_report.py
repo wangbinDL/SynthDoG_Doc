@@ -9,12 +9,13 @@ import json
 import math
 import os
 import re
+import subprocess
 from pathlib import Path
 
 from pilot_live_progress import ARMS, accepted, display_time, failed, latest_attempt, project_progress
 
 LOCAL = dt.timezone(dt.timedelta(hours=8))
-REPORT_VERSION = 6
+REPORT_VERSION = 7
 RECIPES = {
     'A_real_synth': ('A：真实五任务 + 合成整页', 5197824, 20304),
     'B_synth': ('B：仅合成整页', 204288, 798),
@@ -30,7 +31,24 @@ def file_sha(path):
     return digest.hexdigest()
 
 
-def retained_success(snapshot, config, ledger, now):
+def lookup_missing_job(job):
+    """Get one named job; only its exact NotFound response proves it was collected."""
+    if not re.fullmatch(r'ws-[a-z0-9-]{1,60}', job):
+        return None
+    try:
+        result = subprocess.run(['brainctl', 'get', 'rjob', job, '-n', 'shai-core', '-o', 'name'],
+                                capture_output=True, timeout=5, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    expected = f'Error from server (NotFound): rjobs.rjob.brainpp.cn "{job}" not found'.encode()
+    if result.returncode != 1 or result.stdout or result.stderr not in (expected, expected + b'\n'):
+        return None
+    return {'job': job, 'namespace': 'shai-core', 'result': 'NotFound',
+            'observed_at': dt.datetime.now(dt.timezone.utc).isoformat(),
+            'stderr_sha256': hashlib.sha256(result.stderr).hexdigest()}
+
+
+def retained_success(snapshot, config, ledger, now, lookup_missing=None):
     """Read-only reporting projection; never change watcher state or launch gates."""
     projected = json.loads(json.dumps(snapshot))
     evidence = {}
@@ -63,10 +81,24 @@ def retained_success(snapshot, config, ledger, now):
         return projected, evidence
     missing = {match[1] for match in matches}
     for name, task in projected['tasks'].items():
-        if task.get('platform') is not None or task.get('rjob') not in missing:
+        job = task.get('rjob')
+        if (task.get('platform') is not None or not isinstance(job, str)
+                or not re.fullmatch(r'ws-[a-z0-9-]{1,60}', job)):
+            continue
+        # The 3,000-character tail can omit *all* of a name. The absence
+        # of a line is not evidence. Limit point queries to the latest
+        # train/accept/eval attempt per arm with a verified terminal record.
+        if job not in missing and (
+                not lookup_missing or len(stderr) != 3000 or task.get('tmux_alive')
+                or latest_attempt(projected['tasks'], name.split('_retry')[0]) is not task):
             continue
         record = verified_terminal_record(name, task, config, ledger)
         if record:
+            if job not in missing:
+                observation = lookup_missing(job)
+                if not observation:
+                    continue
+                record['evidence']['direct_not_found'] = observation
             task['platform'] = record['terminal']
             evidence[name] = record['evidence']
     return projected, evidence
@@ -398,7 +430,7 @@ def atomic_write(path, text):
     temporary.replace(path)
 
 
-def publish(root, out, now=None):
+def publish(root, out, now=None, lookup_missing=None):
     now = now or dt.datetime.now(dt.timezone.utc)
     if now.tzinfo is None:
         raise ValueError('report time must include timezone')
@@ -420,7 +452,7 @@ def publish(root, out, now=None):
         config_path = root / 'pilot_watch.config.json'
         config_raw = config_path.read_bytes() if config_path.exists() else b'{}'
         snapshot, terminal_evidence = retained_success(
-            snapshot, json.loads(config_raw), root / 'terminal_ledger_v1', now)
+            snapshot, json.loads(config_raw), root / 'terminal_ledger_v1', now, lookup_missing)
         logs, acceptance_receipts, acceptance_hashes = {}, {}, {}
         for letter in ARMS.values():
             train = latest_attempt(snapshot['tasks'], 'train_arm_' + letter)
@@ -478,4 +510,4 @@ if __name__ == '__main__':
     parser.add_argument('--root', type=Path, required=True)
     parser.add_argument('--out', type=Path, required=True)
     args = parser.parse_args()
-    print(json.dumps(publish(args.root, args.out), ensure_ascii=False))
+    print(json.dumps(publish(args.root, args.out, lookup_missing=lookup_missing_job), ensure_ascii=False))
