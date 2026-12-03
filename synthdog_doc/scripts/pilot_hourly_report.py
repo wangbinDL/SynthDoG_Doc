@@ -17,7 +17,7 @@ from pilot_hourly_pairs import add_recipe_comparisons, audit_scores
 from pilot_live_progress import ARMS, accepted, display_time, failed, latest_attempt, project_progress
 
 LOCAL = dt.timezone(dt.timedelta(hours=8))
-REPORT_VERSION = 10
+REPORT_VERSION = 11
 RECIPES = {
     'A_real_synth': ('A：真实五任务 + 合成整页', 5197824, 20304),
     'B_synth': ('B：仅合成整页', 204288, 798),
@@ -648,6 +648,60 @@ def verified_page_exposure(root, pin, train, observed_at):
         return None
 
 
+def newer_logged_exposure(root, pin, train, saved, observed_at):
+    """Use a verified sample between checkpoints only if it extends this exact saved trace."""
+    if not saved or not pin:
+        return saved
+    try:
+        def pinned(path, digest):
+            if not path.resolve().is_relative_to(root.resolve()) or path.stat().st_size > 1024 * 1024:
+                raise ValueError('unexpected input report')
+            raw = path.read_bytes()
+            if hashlib.sha256(raw).hexdigest() != digest:
+                raise ValueError('input report changed')
+            return json.loads(raw)
+
+        folder = root / pin['directory']
+        if not re.fullmatch(r'[A-Za-z0-9_-]+', pin['directory']) or folder.resolve().parent != root.resolve():
+            return saved
+        p = pinned(folder / 'verified.json', pin['verification_sha256'])
+        r = pinned(folder / 'result.json', p['result_sha256'])
+        x = pinned(folder / 'inputs.json', r['inputs_sha256'])
+        health = pinned(Path(x['health']), r['health_sha256'])
+        uid = saved['training_uid']
+        step = r['step']
+        current, budget = train['training_steps']
+        s, rows, total = r['synthetic'], r['observed_rows'], r['all_supervised_tokens']
+        n, visits, tok = s['consumed_unique'], s['occurrences'], s['supervised_tokens']
+        if (not all(type(i) is int for i in (step, n, visits, tok, rows, total))
+                or r['status'] != 'verified_logged_A_inputs_through_observed_step'
+                or not saved['step'] == p['previous_saved_step'] == r['prior_step'] < step <= current <= budget
+                or not saved['result_sha256'] == r['prior_result_sha256'] == x['previous_sha256']
+                or x['prior_proof_sha256'] != saved['verification_sha256']
+                or not uid == p['training_uid'] == r['training_uid'] == x['training_uid'] == health['uid']
+                or not train['rjob'] == r['training_rjob'] == x['training_job'] == health['rjob']
+                or health['run_dir'] != train['run_dir'] or health['training_steps'] != [step, budget]
+                or health['healthy_running'] is not True or x['health_sha256'] != r['health_sha256']
+                or not step == p['verified_step'] == x['step'] or not budget == x['budget'] == r['budget']
+                or p['cpu_terminal'] != 'Succeeded' or p['released'] is not True
+                or any(type(p[k]) is not int or p[k] != 0 for k in ('business_exit', 'client_exit'))
+                or not p['writer_node'] or not p['reader_node'] or p['writer_node'] == p['reader_node']
+                or p['jfs'] != x['output'] or p['synthetic'] != s or p['all_supervised_tokens'] != total
+                or r['world'] != 16 or not p['rows'] == rows == step * 256 == r['per_rank'] * 16
+                or s['planned_unique'] != saved['planned'] or not saved['unique'] <= n <= min(visits, saved['planned'])
+                or not saved['visits'] <= visits <= rows or not saved['tokens'] <= tok <= total
+                or total < saved['total_tokens'] or not n - saved['unique'] <= visits - saved['visits'] <= rows - saved['rows']
+                or tok - saved['tokens'] > total - saved['total_tokens']
+                or not health['at'] == p['training_observed_at'] == r['training_observed_at']
+                or not aware_time(health['at']) <= aware_time(r['at']) <= aware_time(p['at']) <= aware_time(observed_at)):
+            return saved
+        return {**saved, 'step': step, 'unique': n, 'visits': visits, 'rows': rows, 'tokens': tok,
+                'total_tokens': total, 'result_sha256': p['result_sha256'],
+                'verification_sha256': pin['verification_sha256'], 'source_kind': 'logged_prefix'}
+    except (OSError, KeyError, ValueError, TypeError, AttributeError):
+        return saved
+
+
 def publish(root, out, now=None, lookup_missing=None):
     now = now or dt.datetime.now(dt.timezone.utc)
     if now.tzinfo is None:
@@ -705,16 +759,18 @@ def publish(root, out, now=None, lookup_missing=None):
         report = make_report(snapshot, pilot, logs, now, acceptance_receipts, history, audit)
         add_recipe_comparisons(root, report, pilot, json.loads(config_raw).get('actions', {}), audit)
         reference_evidence = add_official_reference(root, report, now)
-        exposure = None if report['stale'] else verified_page_exposure(
-            root, pilot.get('synthetic_page_audit'), latest_attempt(snapshot['tasks'], 'train_arm_a'),
-            snapshot['observed_at'])
+        train_a = latest_attempt(snapshot['tasks'], 'train_arm_a')
+        saved = None if report['stale'] else verified_page_exposure(
+            root, pilot.get('synthetic_page_audit'), train_a, snapshot['observed_at'])
+        exposure = newer_logged_exposure(root, pilot.get('synthetic_page_trace'), train_a, saved, snapshot['observed_at'])
         if exposure:
             e = exposure
             report['notes'].append(
                 f"A 截至第 {e['step']:,} 步已实际见过 {e['unique']:,} / {e['planned']:,} 张不同合成页"
                 f"（{e['unique'] / e['planned']:.2%}）。同期合成页读取 {e['visits']:,} / {e['rows']:,} 次"
                 f"（{e['visits'] / e['rows']:.2%}），占监督输出 token 的 {e['tokens'] / e['total_tokens']:.2%}。"
-                "这是该步的累计实读量；之后的步数另行核验。")
+                + ("该步数取自训练输入日志，不是保存点；之后的读取另行核验。"
+                   if e.get('source_kind') == 'logged_prefix' else "这是该步的累计实读量；之后的步数另行核验。"))
         if terminal_evidence:
             report['notes'].append('平台已回收的历史任务，按同一任务的已保存成功记录、退出码和产物摘要核验；不改变训练或评测放行条件。')
         file = now.astimezone(LOCAL).strftime('%Y%m%dT%H%M%S') + f'-v{REPORT_VERSION}.html'

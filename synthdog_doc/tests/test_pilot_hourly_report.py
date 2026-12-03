@@ -13,6 +13,7 @@ from pilot_hourly_report import (  # noqa: E402
     add_official_reference,
     lookup_missing_job,
     make_report,
+    newer_logged_exposure,
     publish,
     recorded_acceptances,
     render,
@@ -101,6 +102,52 @@ def test_hourly_exposure_remains_at_audited_step_and_separate_from_scores(tmp_pa
         text = (out / name).read_text()
         assert '第 50 步已实际见过 512 / 204,276' in text
         assert '513 / 12,800 次（4.01%）' in text
+
+
+@pytest.mark.parametrize('problem', [None, 'prior_changed', 'wrong_run', 'future', 'future_proof', 'same_node',
+                                     'failed', 'wrong_denominator', 'replaced_health', 'visits_exceed_new_rows'])
+def test_newer_trace_extends_this_checkpoint_or_falls_back_to_it(tmp_path, prefix_inputs, problem):
+    saved_pin, train = prefix_inputs
+    stamp = NOW.isoformat()
+    saved = verified_page_exposure(tmp_path, saved_pin, train, stamp)
+    folder = tmp_path / 'trace'
+    folder.mkdir()
+
+    def put(name, doc):
+        raw = json.dumps(doc).encode()
+        (folder / name).write_bytes(raw)
+        return hashlib.sha256(raw).hexdigest()
+
+    step = 80 if problem == 'future' else 64
+    rows = step * 256
+    counts = {'consumed_unique': 600, 'planned_unique': 204276, 'occurrences': 605, 'supervised_tokens': 890}
+    if problem == 'visits_exceed_new_rows':
+        counts['occurrences'] = rows
+    h = {'uid': 'uid-1', 'rjob': 'training-1', 'run_dir': train['run_dir'], 'training_steps': [step, 20304],
+         'healthy_running': True, 'at': stamp}
+    x = {'training_uid': 'uid-1', 'training_job': 'training-1', 'step': step, 'budget': 20304, 'output': '/reports/trace',
+         'previous_sha256': saved['result_sha256'], 'prior_proof_sha256': saved['verification_sha256'],
+         'health': str(folder / 'health.json'), 'health_sha256': put('health.json', h)}
+    r = {'status': 'verified_logged_A_inputs_through_observed_step', 'inputs_sha256': put('inputs.json', x),
+         'step': step, 'budget': 20304, 'world': 16, 'per_rank': step * 16, 'synthetic': counts,
+         'observed_rows': rows + (problem == 'wrong_denominator'), 'all_supervised_tokens': 20000,
+         'prior_result_sha256': 'other' if problem == 'prior_changed' else x['previous_sha256'], 'prior_step': 50,
+         'health_sha256': x['health_sha256'], 'training_rjob': 'training-1', 'training_observed_at': stamp,
+         'training_uid': 'other' if problem == 'wrong_run' else 'uid-1', 'at': stamp}
+    p = {'result_sha256': put('result.json', r), 'cpu_terminal': 'Succeeded', 'released': True,
+         'business_exit': int(problem == 'failed'), 'client_exit': 0,
+         'writer_node': 'node1', 'reader_node': 'node1' if problem == 'same_node' else 'node2',
+         'previous_saved_step': 50, 'verified_step': step, 'training_uid': 'uid-1', 'training_observed_at': stamp,
+         'at': (NOW + dt.timedelta(hours=int(problem == 'future_proof'))).isoformat(), 'rows': rows,
+         'synthetic': counts, 'all_supervised_tokens': 20000, 'jfs': x['output']}
+    pin = {'directory': folder.name, 'verification_sha256': put('verified.json', p)}
+    if problem == 'replaced_health':
+        (folder / 'health.json').write_text('{}')
+    got = newer_logged_exposure(tmp_path, pin, train, saved, stamp)
+    if problem:
+        assert got == saved
+    else:
+        assert (got['step'], got['unique'], got['source_kind']) == (64, 600, 'logged_prefix')
 
 
 @pytest.mark.parametrize('change', ['different_job', 'same_job_other_run', 'ahead_of_snapshot',
