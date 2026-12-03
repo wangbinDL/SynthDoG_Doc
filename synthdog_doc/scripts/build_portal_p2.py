@@ -428,38 +428,69 @@ def pilot_comparison_table(pilot):
 
 
 def pilot_stage_comparison_table(pilot):
-    """Display accepted paired changes, bound to the currently published scores."""
+    """Keep registered runs visible while waiting for their verified stage differences."""
+    if not any(pilot.get(key) for key in ('baselines', 'runs', 'stage_comparisons')):
+        return ''
     rows = []
     sources = {'original-v2': pilot.get('baselines', {})}
-    sources.update({run['arm']: run.get('stages', {}) for run in pilot.get('runs', []) if 'arm' in run})
+    # These names identify the frozen recipes. Free-form run or comparison labels
+    # can collide and must never decide which checkpoint a displayed row denotes.
+    labels = {'original-v2': '原始 Qwen3.5-4B', 'A_real_synth': 'A 组 · 真实五任务 + 合成整页',
+              'B_synth': 'B 组 · 仅合成整页', 'C_synth_elements': 'C 组 · 合成整页 + 布局 + 裁块'}
+    for run in pilot.get('runs', []):
+        if 'arm' not in run:
+            continue
+        arm = run['arm']
+        if arm not in labels or arm in sources:
+            raise ValueError('unknown or duplicate stage comparison subject')
+        sources[arm] = run.get('stages', {})
+    comparisons = {}
     for item in pilot.get('stage_comparisons', []):
-        stages = sources.get(item['model'], {})
+        model = item['model']
+        if model not in sources or model in comparisons:
+            raise ValueError('unknown or duplicate stage comparison')
+        comparisons[model] = item.get('results', {})
+    for model, stages in sources.items():
         cells = []
-        available = False
         for dataset in PILOT_DATASETS:
-            paired = item.get('results', {}).get(dataset)
+            paired = comparisons.get(model, {}).get(dataset)
             if not paired or paired.get('status') != 'comparison_verified':
-                cells.append('<span class="note">待测</span>')
+                cells.append('<span class="note">待比较</span>')
                 continue
             one = stages.get('one_stage', {}).get('results', {}).get(dataset, {})
             two = stages.get('two_stage', {}).get('results', {}).get(dataset, {})
+            delta = paired.get('overall_delta')
+            receipt = paired.get('receipt_sha256')
+            same_fields = ('checkpoint_sha256', 'dataset_sha256', 'gt_sha256', 'ruler_id')
             if (any(s.get('status') != 'verified' for s in (one, two)) or
-                    not paired.get('receipt_sha256') or
-                    any(s.get('receipt_sha256') != paired['receipt_sha256'] for s in (one, two)) or
-                    not math.isfinite(paired['overall_delta']) or
-                    not math.isclose(two['overall'] - one['overall'], paired['overall_delta'], abs_tol=1e-9)):
+                    (one.get('stage'), two.get('stage')) != ('one_stage', 'two_stage') or
+                    not isinstance(receipt, str) or not receipt or
+                    any(s.get('receipt_sha256') != receipt for s in (one, two)) or
+                    any(not isinstance(one.get(k), str) or not one[k] or one[k] != two.get(k) for k in same_fields) or
+                    any(type(s.get('pages')) is not int or s['pages'] <= 0 for s in (one, two)) or
+                    one['pages'] != two['pages'] or
+                    any(type(s.get('overall')) not in (int, float) or not 0 <= s['overall'] <= 100 for s in (one, two)) or
+                    type(delta) not in (int, float) or not math.isfinite(delta) or
+                    not math.isclose(two['overall'] - one['overall'], delta, rel_tol=0, abs_tol=1e-9)):
                 raise ValueError('paired stage change does not match the published scores')
-            cell = f'{paired["overall_delta"]:+.2f}'
+            cell = f'{delta:+.2f}'
             if one.get('healthy') is False or two.get('healthy') is False:
                 cell += ' †'
-            interval = paired.get('ci95')
+            if 'ci95' not in paired:
+                raise ValueError('missing paired interval evidence')
+            interval = paired['ci95']
             if interval is not None:
-                if (len(interval) != 2 or not all(math.isfinite(v) for v in interval) or
+                if (not isinstance(interval, (list, tuple)) or len(interval) != 2
+                        or not all(type(v) in (int, float) and -100 <= v <= 100 for v in interval) or
                         interval[0] > interval[1]):
                     raise ValueError('invalid paired interval')
                 cell += f'<br><span class="note">[{interval[0]:+.2f}, {interval[1]:+.2f}]</span>'
+            else:
+                cell += '<br><span class="note">配对区间不可用</span>'
             normal_pages = paired.get('normal_pages')
             normal_delta = paired.get('normal_delta')
+            if normal_pages is None and normal_delta is not None:
+                raise ValueError('invalid normal-page population')
             if normal_pages is not None:
                 if type(normal_pages) is not int or not 0 <= normal_pages <= one['pages']:
                     raise ValueError('invalid normal-page population')
@@ -471,11 +502,7 @@ def pilot_stage_comparison_table(pilot):
                 cell += (f'<br><span class="note">共同正常非空 {normal_pages:,} 页：'
                          f'{normal_score}</span>')
             cells.append(cell)
-            available = True
-        if available:
-            rows.append([e(item['label']), *cells])
-    if not rows:
-        return ''
+        rows.append([e(labels[model]), *cells])
     return ('<h3>同一模型：二阶段相对一阶段的变化</h3>' +
             table(['模型 / 训练配方', '官方 OmniDocBench', '多语言合成', '多语言真实'],
                   rows, num_cols=(1, 2, 3)) +

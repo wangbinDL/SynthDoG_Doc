@@ -1,5 +1,6 @@
 """Scientific comparisons require the same verified measurement contract."""
 import sys
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import pytest
@@ -16,7 +17,7 @@ from build_portal_p2 import (  # noqa: E402
 def score(overall=80.0, **changes):
     return dict({'overall': overall, 'status': 'verified', 'pages': 1651,
                  'dataset_sha256': 'images-v1', 'gt_sha256': 'gt-v1',
-                 'ruler_id': 'scorer-v1', 'setting_id': 'inference-16k',
+                 'checkpoint_sha256': 'same-weights', 'ruler_id': 'scorer-v1', 'setting_id': 'inference-16k',
                  'stage': 'one_stage'}, **changes)
 
 
@@ -62,6 +63,64 @@ def test_raw_score_is_not_published_and_wrong_stage_is_rejected():
     data['baselines']['one_stage']['results']['official1651'] = score(stage='two_stage')
     with pytest.raises(ValueError, match='wrong inference stage'):
         pilot_comparison_table(data)
+
+
+def test_pending_arm_and_measured_zero_in_stage_comparisons():
+    data = {
+        'runs': [
+            {'arm': 'A_real_synth', 'label': '重复名称'},
+            {'arm': 'B_synth', 'label': '重复名称', 'stages': {
+                'one_stage': {'results': {'official1651': score(70, receipt_sha256='b-official'),
+                                          'real1883': score(70, pages=1883, receipt_sha256='b-real')}},
+                'two_stage': {'results': {'official1651': score(70, stage='two_stage', receipt_sha256='b-official'),
+                                          'real1883': score(0, pages=1883, stage='two_stage', receipt_sha256='b-real')}},
+            }},
+        ],
+        'stage_comparisons': [{'model': 'B_synth', 'label': 'A 组', 'results': {
+            'official1651': {'status': 'comparison_verified', 'receipt_sha256': 'b-official', 'overall_delta': 0,
+                             'ci95': None},
+            'real1883': {'status': 'comparison_verified', 'receipt_sha256': 'b-real', 'overall_delta': -70,
+                         'ci95': [-73, -67]}}}],
+    }
+    html = pilot_stage_comparison_table(data)
+    body = html[html.index('<tbody>'):html.index('</tbody>') + len('</tbody>')]
+    rows = ET.fromstring(body.replace('<br>', '<br/>'))
+    assert [[' '.join(cell.itertext()) for cell in row] for row in rows] == [
+        ['原始 Qwen3.5-4B', '待比较', '待比较', '待比较'],
+        ['A 组 · 真实五任务 + 合成整页', '待比较', '待比较', '待比较'],
+        ['B 组 · 仅合成整页', '+0.00 配对区间不可用', '待比较', '-70.00 [-73.00, -67.00]'],
+    ]
+    data['stage_comparisons'].append(data['stage_comparisons'][0])
+    with pytest.raises(ValueError, match='duplicate stage comparison'):
+        pilot_stage_comparison_table(data)
+
+
+@pytest.mark.parametrize('ci95', [[float('nan'), 0.5], [-1, float('inf')], [2, -1], [False, True]])
+def test_invalid_interval_is_not_reported_as_an_unavailable_interval(ci95):
+    data = {'baselines': {
+        'one_stage': {'results': {'official1651': score(80, receipt_sha256='p')}},
+        'two_stage': {'results': {'official1651': score(79, stage='two_stage', receipt_sha256='p')}},
+    }, 'stage_comparisons': [{'model': 'original-v2', 'results': {'official1651': {
+        'status': 'comparison_verified', 'receipt_sha256': 'p', 'overall_delta': -1, 'ci95': ci95}}}]}
+    with pytest.raises(ValueError, match='invalid paired interval'):
+        pilot_stage_comparison_table(data)
+
+
+@pytest.mark.parametrize('side,field,value', [
+    ('paired', 'overall_delta', False), ('one', 'overall', False), ('two', 'overall', False),
+    ('one', 'checkpoint_sha256', 'other-weights'), ('two', 'gt_sha256', 'other-pages'),
+    ('two', 'pages', 1883),
+])
+def test_zero_stage_difference_requires_two_numeric_scores_on_the_same_checkpoint(side, field, value):
+    one = score(0, receipt_sha256='same')
+    two = score(0, stage='two_stage', receipt_sha256='same')
+    paired = {'status': 'comparison_verified', 'receipt_sha256': 'same', 'overall_delta': 0, 'ci95': [0, 0]}
+    {'one':one, 'two':two, 'paired':paired}[side][field] = value
+    data = {'baselines': {'one_stage': {'results': {'official1651': one}},
+                          'two_stage': {'results': {'official1651': two}}},
+            'stage_comparisons': [{'model': 'original-v2', 'results': {'official1651': paired}}]}
+    with pytest.raises(ValueError, match='does not match'):
+        pilot_stage_comparison_table(data)
 
 
 def test_stage_interval_is_bound_to_current_score_receipts():
