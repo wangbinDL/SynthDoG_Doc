@@ -11,6 +11,8 @@ FROZEN = {
     "recipes_frozen.json": "9b2745881a0c7cb0764602821bdb9e6256e9c9c547d2580b88422298eb943f5a",
 }
 TASKS = {"text", "formula", "table", "layout", "markdown"}
+REAL_TASK_LABELS = {"text": "文字", "formula": "公式", "table": "表格",
+                    "layout": "布局", "markdown": "整页 Markdown"}
 CROP_REPORT = "page_layout_coverage_20261204_v1/result.json"
 CROP_SHA = "6accd9f42f370ad14f831d7ddf6d139224aceccdb9e257e2d347746602ad17ad"
 
@@ -51,6 +53,31 @@ def composition(remixed, original):
     if tuple(map(sum, zip(*(row[1:] for row in rows)))) != totals:
         raise ValueError("training recipe columns do not add up")
     return [*rows, ("有效训练样本合计", *totals)]
+
+
+def real_task_screening(recipe):
+    """Compare the real source audit with the actual unpadded A manifest."""
+    audited = {task: {} for task in REAL_TASK_LABELS}
+    for source, task, status, n in recipe["source_status_counts"]:
+        if source != "real":
+            continue
+        if task not in audited or status in audited[task] or type(n) is not int or n < 0:
+            raise ValueError("invalid real task audit")
+        audited[task][status] = n
+    arm = recipe["arms"]["A_real_synth"]
+    pages = recipe["common_synthetic_pages"]
+    rows = []
+    for task, label in REAL_TASK_LABELS.items():
+        # A's Markdown count includes its synthetic pages. Its other tasks are all real.
+        kept = arm["task_counts"][task] - (pages if task == "markdown" else 0)
+        raw = sum(audited[task].values())
+        if kept < 0 or kept != audited[task].get("ok"):
+            raise ValueError("real source audit differs from the final A recipe: " + task)
+        rows.append((label, raw, raw - kept, kept))
+    totals = tuple(map(sum, zip(*(row[1:] for row in rows))))
+    if totals[2] + pages != arm["unique_rows"]:
+        raise ValueError("real counts and shared pages do not match A")
+    return [*rows, ("五任务合计", *totals)]
 
 
 def crop_coverage_note(root, recipe):
@@ -106,9 +133,17 @@ def raw_layout_note(root, recipe):
                          == g["annotation_matches_image_name_and_dimensions"] == g["has_usable_layout_target"])
                     for g in removed.values()) or removed["empty_target"]["with_any_recognition_crop"] != 0):
             raise ValueError("full source coverage not established")
-        return (f'<p id="pilot-raw-layout">筛选前的 {total:,} 张候选页全部有非空布局标注，按训练时的规则均可生成整页布局目标。'
+        note = (f'<p id="pilot-raw-layout">筛选前的 {total:,} 张候选页全部有非空布局标注，按训练时的规则均可生成整页布局目标。'
                 f'其中 {removed["empty_target"]["pages"]:,} 张的 Markdown 为空：它们有布局框，'
                 '但没有可配文字、公式或表格答案的识别裁块。这些页未进入训练。</p>')
+        common = recipe["common_synthetic_pages"]
+        if set(removed) == {"known_real_overlap", "eval_name_overlap", "empty_target"} and 0 < common <= kept:
+            note += (f'<p id="pilot-input-filters">合成整页初筛时，{removed["eval_name_overlap"]["pages"]:,} 张与评测清单里的页同名（仅按页名判断），'
+                     f'{removed["known_real_overlap"]["pages"]:,} 张在已知命中真实评测文本片段的页名名单中，'
+                     f'{removed["empty_target"]["pages"]:,} 张没有 Markdown；按首个命中原因各计一次。'
+                     f'余下 {kept:,} 张中，{kept - common:,} 张未进入三组共同配方，最终每组配方收录相同的 {common:,} 张。'
+                     '合成评测与训练仍共享部分模板和内容来源，分数反映同类合成文档上的效果。</p>')
+        return note
     except (OSError, KeyError, ValueError, TypeError) as exc:
         print(f"Skipping unverified raw layouts: {exc}", file=sys.stderr)
         return ""
@@ -123,6 +158,7 @@ def pilot_recipe_table(root, table):
                 raise ValueError(f"unexpected frozen recipe: {name}")
             manifests.append(json.loads(raw))
         rows = composition(*manifests)
+        real_rows = real_task_screening(manifests[0])
     except (OSError, ValueError, KeyError, TypeError) as exc:
         print(f"Skipping pilot recipe counts: {exc}", file=sys.stderr)
         return ""
@@ -134,6 +170,10 @@ def pilot_recipe_table(root, table):
             '<p>每组的方案都是从同一原模型微调一次。下表列出配方中的有效样本数，未计为凑齐批次而重复的记录。'
             '三组共用同一批合成整页；同一页也能用来教模型找布局、读裁块，所以样本数可以大于原图页数。</p>'
             + table(["训练样本", "A：真实＋整页", "B：仅整页", "C：整页＋布局和裁块"], data, num_cols=(1, 2, 3))
+            + '<section id="pilot-real-mixture"><h4>A 组原有的五项任务，分别留下了多少条？</h4>'
+            + table(["真实数据任务", "过滤前（条）", "未进入 A（条）", "进入 A 配方（条）"],
+                    [[label, *(f"{n:,}" for n in counts)] for label, *counts in real_rows], num_cols=(1, 2, 3))
+            + '<p>这张表只计原有真实样本，不含新增合成整页或批次补齐；进入配方的条数不等于训练目前已读取的条数。</p></section>'
             + '<p>A 的真实数据分为文字、公式、表格、布局和整页 Markdown，过滤前各有 100 万条。'
             f'过滤后仍有 {real_layout:,} 条真实布局样本。C 用合成页成像退化后的元素类别和位置学习整页布局，'
             '也按这些标注框裁出文字、公式、表格用于识别训练。每组用同一份最终权重比较两种预测方式：'
