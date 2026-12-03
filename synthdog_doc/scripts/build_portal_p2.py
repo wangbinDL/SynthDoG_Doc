@@ -12,6 +12,7 @@ from pathlib import Path
 
 from pilot_baseline_effects import baseline_effects_table
 from pilot_live_progress import display_time
+from pilot_recipe_table import pilot_recipe_table
 
 D = Path("/data/synthdog-doc")
 PAGES = [("p2.html", "第二阶段总览"), ("languages.html", "语言扩展"), ("datapool.html", "数据池"),
@@ -602,6 +603,7 @@ def three_dataset_table(synth, real):
             '本表统一使用五任务中文指令、16K 输出上限和 64K 上下文；'
             '上面的参考榜单使用英语整页指令、8K 输出上限和 16K 上下文评测 Qwen3.5-4B。</p>')
     out += pilot_comparison_table(pilot)
+    out += pilot_recipe_table(D / 'pilot-20261128', table)
     if pilot.get('progress_snapshot'):
         progress = pilot['progress_snapshot']
         freshness = '状态观测已过期，等待刷新' if progress.get('stale') else '运行状态核验时间'

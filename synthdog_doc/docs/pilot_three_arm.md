@@ -12,6 +12,7 @@
 见[按 20 种语言或书写体系、9 类文档拆分的实际页数](pilot_page_mix_20261203.md)。合成评测另有荷兰语、波兰语各 90 页，两组微调模型在这 180 页上的结果见[合成评分分组表](pilot_synthetic_language_scores_20261203.md)。
 三组共同整页由整页/布局可用性、评测重合排除和同任务去重共同确定，三组页 ID 集合必须完全一致。
 裁块来自合成数据已有的布局坐标，推理时的二阶段评测只能使用模型预测框，不读取标注框。
+[评测页的三组配方表](https://mmdata-wb.iap.platform.shaipower.com/docintel/synthdog-doc/benchmark.html#pilot-training-data)列出各组的真实样本、合成整页、布局标注和三类裁块。每组训练一次，同一份最终权重分别做整页直出和预测框拼页。
 本轮不扩大正式合成生产。
 
 已核验的结果：[B 组完整六项评测与公式诊断（2026-11-30）](pilot_arm_b_results_20261130.md)、
