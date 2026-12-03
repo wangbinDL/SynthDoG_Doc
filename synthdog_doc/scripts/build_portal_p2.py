@@ -705,10 +705,11 @@ def build_benchmark(portal):
     else:
         real_html = "<p class='note'>真实评测集的标注完成后在此打分（7 个模型 + 标注自检 + 留一法）。</p>"
     comparison = three_dataset_table(M, real)
+    n_models = len([n for n in M if n != 'gt-oracle'])
     body = f"""
 <section><h1>模型评测</h1>
-<p class="sub">比较 7 个文档解析模型在官方 OmniDocBench、多语言合成、多语言真实三套评测集上的表现，并跟踪 Qwen3.5-4B 微调前后的变化。</p>
-<div class="kpis"><div class="kpi"><b>1980</b>合成评测页（22 语 × 9 类，按成像分支分层）</div><div class="kpi"><b>7</b>个模型</div>
+<p class="sub">比较 {n_models} 个文档解析模型在官方 OmniDocBench、多语言合成、多语言真实三套评测集上的表现，并跟踪 Qwen3.5-4B 微调前后的变化。</p>
+<div class="kpis"><div class="kpi"><b>1980</b>合成评测页（22 语 × 9 类，按成像分支分层）</div><div class="kpi"><b>{n_models}</b>个模型</div>
 <div class="kpi"><b>{M['gt-oracle']['overall']:.2f}</b>标注自检分（拿标注当答案打分，验证流程）</div><div class="kpi"><b>{best:.2f}</b>最佳综合分（{e(best_name)}）</div></div></section>
 <section><h2>三套评测集总览</h2>{comparison}</section>
 <section><h2>总表（合成集）</h2>{main_tbl}
@@ -725,7 +726,7 @@ def build_benchmark(portal):
 <li>MinerU2.5-Pro（1.2B）：官方两阶段（版面 → 逐块识别），vLLM 服务，1×H100。</li>
 <li>PaddleOCR-VL-1.6（0.9B）：PP-DocLayoutV3 版面 + 逐区域识别的两阶段复现（阅读顺序用 XY-cut，不是官方排序模型，偏保守）。</li>
 <li>Qwen3.5-4B：不开 thinking、repetition penalty 1.1、4MP；Qwen3.8-27B：开 thinking、不加 penalty、4MP。</li>
-<li>GPT-6-Astra / GPT-6.1-Sol / Claude Opus 5.5：统一的多语种整页 Markdown 提示词（要求原文照录、不翻译、保留本地数字，RTL 先右栏），effort = medium。</li></ul></div>
+<li>{' / '.join(e(M[n]['display']) for n in names if n not in ('MinerU2.5-Pro', 'PaddleOCR-VL-1.6', 'Qwen3.5-4B', 'Qwen3.8-27B', 'gt-oracle'))}：同一套多语种整页 Markdown 提示词（要求原文照录、不翻译、保留本地数字，RTL 先右栏），effort = medium、输出上限 16000 token。</li></ul></div>
 <div class="card"><h3>口径要点</h3><ul>
 <li>页眉、页脚、页码按 OmniDocBench 规则不计分；图注照常转写。</li>
 <li>修正了合成标注中关系字段名（relation → relation_type）与官方不一致的问题，否则评分器报错。</li>
