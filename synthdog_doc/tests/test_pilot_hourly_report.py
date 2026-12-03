@@ -18,6 +18,7 @@ from pilot_hourly_report import (  # noqa: E402
     render,
     retained_success,
     speed_window,
+    verified_page_exposure,
 )
 
 NOW = dt.datetime(2026, 11, 29, 14, 0, tzinfo=dt.timezone.utc)
@@ -46,6 +47,123 @@ def test_rate_uses_observed_step_not_newer_log_lines():
     value = speed_window(log(), [50, 7817], NOW)
     assert value['seconds_per_step'] == 30
     assert value['remaining_compute_seconds'] == 7767 * 30
+
+
+@pytest.fixture
+def prefix_inputs(tmp_path):
+    folder = tmp_path / 'audit'
+    folder.mkdir()
+
+    def put(name, obj):
+        raw = json.dumps(obj).encode()
+        (folder / name).write_bytes(raw)
+        return hashlib.sha256(raw).hexdigest()
+
+    previous = NOW - dt.timedelta(minutes=2)
+    training = tmp_path / 'training'
+    training.mkdir()
+    (training / 'platform.latest.json').write_text(json.dumps({'returncode': 0, 'epoch': NOW.timestamp(),
+        'job': {'metadata': {'name': 'training-1', 'uid': 'uid-1'}, 'status': {'phase': 'Running'}}}))
+    train = {'platform': {'phase': 'Running'}, 'rjob': 'training-1', 'run_dir': '/runs/A-run',
+             'training_steps': [75, 20304]}
+    checkpoint = '/assets/A-run/v0/checkpoint-50'
+    counts = {'planned_unique': 204276, 'consumed_unique': 512, 'occurrences': 513, 'supervised_tokens': 800}
+    contract = {'world': 16, 'step': 50, 'training_rjob': 'training-1', 'training_uid': 'uid-1',
+                'checkpoint': checkpoint, 'checkpoint_root': '/assets/A-run', 'output': '/reports/run.json'}
+    source = {'status': 'actual_training_prefix_by_language_verified', 'at': previous.isoformat(),
+              'world': 16, 'per_rank': 800, 'step': 50, 'checkpoint': checkpoint, 'synthetic': counts,
+              'trace_rows': 12800, 'all_supervised_tokens': 12000, 'inputs_sha256': put('inputs.json', contract)}
+    verified = {'status': 'verified_logged_training_inputs_at_50_only', 'at': NOW.isoformat(),
+                'training_uid': 'uid-1', 'synthetic': counts, 'trace_rows': 12800,
+                'phase': 'Succeeded', 'client_exit': 0, 'business_exit': 0,
+                'writer_node': 'node1', 'reader_node': 'node2',
+                'all_supervised_tokens': 12000, 'report_jfs': '/reports/run.json', 'sha256': put('result.json', source)}
+    pin = {'directory': folder.name, 'run_dir': train['run_dir'], 'training_directory': training.name,
+           'verification_sha256': put('verified_host_readback.json', verified)}
+    return pin, train
+
+
+def test_hourly_exposure_remains_at_audited_step_and_separate_from_scores(tmp_path, prefix_inputs):
+    pin, train = prefix_inputs
+    root, out = tmp_path / 'run', tmp_path / 'public'
+    root.mkdir()
+    (tmp_path / 'audit').rename(root / 'audit')
+    (tmp_path / 'training').rename(root / 'training')
+    (tmp_path / 'portal_src').mkdir()
+    (tmp_path / 'portal_src/pilot_qwen35.json').write_text(json.dumps({'synthetic_page_audit': pin}))
+    watch = {'observed_at': NOW.isoformat(), 'tasks': {'train_arm_a_retry2': train}}
+    (root / 'pilot_watch.latest.json').write_text(json.dumps(watch))
+    publish(root, out, NOW)
+    record = json.loads((root / 'hourly_report.latest.json').read_bytes())
+    assert record['verified_finetuned_scores'] == 0
+    assert record['synthetic_page_exposure']['step'] == 50
+    for name in ('latest.md', 'latest.html'):
+        text = (out / name).read_text()
+        assert '第 50 步已实际见过 512 / 204,276' in text
+        assert '513 / 12,800 次（4.01%）' in text
+
+
+@pytest.mark.parametrize('change', ['different_job', 'same_job_other_run', 'ahead_of_snapshot',
+                                    'after_snapshot', 'changed_report', 'changed_proof', 'failed',
+                                    'reused_rjob_name', 'old_cluster_observation'])
+def test_hourly_never_assigns_unverified_or_future_inputs_to_training(tmp_path, prefix_inputs, change):
+    pin, train = prefix_inputs
+    observed_at = NOW
+    if change == 'different_job':
+        train['rjob'] = 'training-2'
+    elif change == 'same_job_other_run':
+        train['run_dir'] = '/new/A-run'
+    elif change == 'ahead_of_snapshot':
+        train['training_steps'][0] = 49
+    elif change == 'after_snapshot':
+        observed_at -= dt.timedelta(seconds=1)
+    elif change == 'failed':
+        train['client_exit'] = '1'
+    elif change in ('reused_rjob_name', 'old_cluster_observation'):
+        path = tmp_path / 'training/platform.latest.json'
+        capture = json.loads(path.read_bytes())
+        if change == 'reused_rjob_name':
+            capture['job']['metadata']['uid'] = 'uid-2'
+        else:
+            capture['epoch'] -= 301
+        path.write_text(json.dumps(capture))
+    else:
+        name = 'result.json' if change == 'changed_report' else 'verified_host_readback.json'
+        with (tmp_path / 'audit' / name).open('a') as stream:
+            stream.write(' ')
+    assert verified_page_exposure(tmp_path, pin, train, observed_at.isoformat()) is None
+
+
+@pytest.mark.parametrize('change', [None, 'other_uid', 'failed_replica', 'wrong_path', 'partial_steps',
+                                    'tampered_terminal', 'unverified'])
+def test_preserved_terminal_keeps_only_its_own_dated_page_count(tmp_path, prefix_inputs, change):
+    pin, train = prefix_inputs
+    train.update(platform={'phase': 'Succeeded'}, training_steps=[20304, 20304], client_exit='0')
+    terminal = {'status': {'phase': 'Succeeded', 'taskStatuses': {'worker': {'succeeded': 2}}},
+                'uid': 'uid-1', 'rjob': train['rjob'], 'run_dir': train['run_dir'],
+                'client_exit': 0, 'observed_at': NOW.isoformat()}
+    if change == 'other_uid':
+        terminal['uid'] = 'other-uid'
+    elif change == 'failed_replica':
+        terminal['status']['taskStatuses']['worker'] = {'succeeded': 1, 'failed': 1}
+    elif change == 'wrong_path':
+        terminal['run_dir'] = '/another/A-run'
+    elif change == 'partial_steps':
+        train['training_steps'][0] -= 1
+    raw = json.dumps(terminal).encode()
+    folder = tmp_path / 'training'
+    (folder / 'terminal.json').write_bytes(raw + (b' ' if change == 'tampered_terminal' else b''))
+    if change != 'unverified':
+        (folder / 'platform_terminal_verified.json').write_text(json.dumps({
+            'status': 'diagnostic_platform_success_released', 'client_gone': True, 'world_size': 16,
+            'uid': terminal['uid'], 'rjob': train['rjob'], 'at': NOW.isoformat(),
+            'terminal_sha256': hashlib.sha256(raw).hexdigest()}))
+    # The platform sample for the old active phase is stale by now.
+    exposure = verified_page_exposure(tmp_path, pin, train, (NOW + dt.timedelta(days=3)).isoformat())
+    if change is None:
+        assert (exposure['step'], exposure['unique']) == (50, 512)
+    else:
+        assert exposure is None
 
 
 @pytest.mark.parametrize('kind', ['old', 'reset', 'nonfinite', 'missing'])

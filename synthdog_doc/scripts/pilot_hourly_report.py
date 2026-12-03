@@ -15,7 +15,7 @@ from pathlib import Path
 from pilot_live_progress import ARMS, accepted, display_time, failed, latest_attempt, project_progress
 
 LOCAL = dt.timezone(dt.timedelta(hours=8))
-REPORT_VERSION = 8
+REPORT_VERSION = 9
 RECIPES = {
     'A_real_synth': ('A：真实五任务 + 合成整页', 5197824, 20304),
     'B_synth': ('B：仅合成整页', 204288, 798),
@@ -550,6 +550,95 @@ def add_official_reference(root, report, now):
     return evidence
 
 
+def exposure_training_identity(folder, train, observed):
+    """Bind a live sample or an already verified successful terminal to the same training."""
+    if (train.get('platform') or {}).get('phase') == 'Running':
+        raw = (folder / 'platform.latest.json').read_bytes()
+        capture = json.loads(raw)
+        job = capture['job']
+        if (capture['returncode'] != 0 or not -60 <= observed.timestamp() - capture['epoch'] <= 300
+                or job['metadata']['name'] != train['rjob'] or job['status']['phase'] != 'Running'):
+            raise ValueError('no current matching cluster observation')
+        return job['metadata']['uid'], hashlib.sha256(raw).hexdigest()
+    check = json.loads((folder / 'platform_terminal_verified.json').read_bytes())
+    raw = (folder / 'terminal.json').read_bytes()
+    terminal = json.loads(raw)
+    worker = terminal['status']['taskStatuses']['worker']
+    digest = hashlib.sha256(raw).hexdigest()
+    if (check['status'] != 'diagnostic_platform_success_released' or check['terminal_sha256'] != digest
+            or check['world_size'] != 16 or check['client_gone'] is not True
+            or terminal['status']['phase'] != 'Succeeded' or worker.get('succeeded') != 2
+            or any(worker.get(k, 0) for k in ('active', 'pending', 'starting', 'failed', 'stopped'))
+            or terminal['client_exit'] != 0 or str(train.get('client_exit')) != '0'
+            or check['rjob'] != train['rjob'] or terminal['rjob'] != train['rjob']
+            or check['uid'] != terminal['uid'] or terminal['run_dir'] != train['run_dir']
+            or not aware_time(terminal['observed_at']) <= aware_time(check['at']) <= observed):
+        raise ValueError('no matching verified successful terminal')
+    return terminal['uid'], digest
+
+
+def verified_page_exposure(root, pin, train, observed_at):
+    """Return a dated input measurement for this training attempt, or no measurement."""
+    phase = (train.get('platform') or {}).get('phase')
+    if not pin or phase not in ('Running', 'Succeeded') or failed(train):
+        return None
+
+    def read_pinned(folder, name, digest):
+        raw = (folder / name).read_bytes()
+        if hashlib.sha256(raw).hexdigest() != digest:
+            raise ValueError('input audit changed')
+        return json.loads(raw)
+
+    try:
+        # The published registration holds only pins. Never infer a page count from the
+        # latest step or trust a note left over from a previous training attempt.
+        if not all(re.fullmatch(r'[A-Za-z0-9_-]+', pin[k]) for k in ('directory', 'training_directory')):
+            return None
+        folder = (root / pin['directory']).resolve()
+        training = (root / pin['training_directory']).resolve()
+        if (folder.parent != root.resolve() or training.parent != root.resolve()
+                or train.get('run_dir') != pin['run_dir']):
+            return None
+        proof = read_pinned(folder, 'verified_host_readback.json', pin['verification_sha256'])
+        result = read_pinned(folder, 'result.json', proof['sha256'])
+        inputs = read_pinned(folder, 'inputs.json', result['inputs_sha256'])
+        checkpoint = Path(result['checkpoint'])
+        step = result['step']
+        current, budget = train['training_steps']
+        synth = result['synthetic']
+        unique, planned = synth['consumed_unique'], synth['planned_unique']
+        visits, rows = synth['occurrences'], result['trace_rows']
+        tokens, total = synth['supervised_tokens'], result['all_supervised_tokens']
+        observed = aware_time(observed_at)
+        uid, identity_sha = exposure_training_identity(training, train, observed)
+        if not all(type(x) is int for x in (step, current, budget, unique, planned, visits, rows, tokens, total)):
+            return None
+        if (proof['status'] != 'verified_logged_training_inputs_at_' + str(step) + '_only'
+                or result['status'] != 'actual_training_prefix_by_language_verified'
+                or not 0 < step <= current <= budget or budget != RECIPES['A_real_synth'][2]
+                or (phase == 'Succeeded' and current != budget)
+                or result['world'] != inputs['world'] or result['world'] != 16 or step != inputs['step']
+                or inputs['training_rjob'] != train['rjob'] or inputs['training_uid'] != proof['training_uid']
+                or uid != proof['training_uid']
+                or proof['phase'] != 'Succeeded' or proof['client_exit'] != 0 or proof['business_exit'] != 0
+                or not proof['writer_node'] or not proof['reader_node'] or proof['writer_node'] == proof['reader_node']
+                or str(checkpoint) != inputs['checkpoint'] or checkpoint.name != f'checkpoint-{step}'
+                or checkpoint.parent.parent != Path(inputs['checkpoint_root'])
+                or checkpoint.parent.parent.name != Path(train['run_dir']).name
+                or inputs['output'] != proof['report_jfs'] or proof['synthetic'] != synth
+                or proof['trace_rows'] != rows or rows != 256 * step or rows != result['per_rank'] * 16
+                or proof['all_supervised_tokens'] != total or not 0 < unique <= min(visits, planned)
+                or visits > rows or not 0 < tokens <= total
+                or not aware_time(result['at']) <= aware_time(proof['at']) <= observed):
+            return None
+        return {'step': step, 'unique': unique, 'planned': planned, 'visits': visits, 'rows': rows,
+                'tokens': tokens, 'total_tokens': total, 'result_sha256': proof['sha256'],
+                'verification_sha256': pin['verification_sha256'], 'training_uid': uid,
+                'training_identity_sha256': identity_sha}
+    except (OSError, KeyError, ValueError, TypeError, AttributeError):
+        return None
+
+
 def publish(root, out, now=None, lookup_missing=None):
     now = now or dt.datetime.now(dt.timezone.utc)
     if now.tzinfo is None:
@@ -605,6 +694,16 @@ def publish(root, out, now=None, lookup_missing=None):
         history = recorded_acceptances(snapshot, json.loads(config_raw), root / 'terminal_ledger_v1')
         report = make_report(snapshot, pilot, logs, now, acceptance_receipts, history)
         reference_evidence = add_official_reference(root, report, now)
+        exposure = None if report['stale'] else verified_page_exposure(
+            root, pilot.get('synthetic_page_audit'), latest_attempt(snapshot['tasks'], 'train_arm_a'),
+            snapshot['observed_at'])
+        if exposure:
+            e = exposure
+            report['notes'].append(
+                f"A 截至第 {e['step']:,} 步已实际见过 {e['unique']:,} / {e['planned']:,} 张不同合成页"
+                f"（{e['unique'] / e['planned']:.2%}）。同期合成页读取 {e['visits']:,} / {e['rows']:,} 次"
+                f"（{e['visits'] / e['rows']:.2%}），占监督输出 token 的 {e['tokens'] / e['total_tokens']:.2%}。"
+                "这是该步的累计实读量；之后的步数另行核验。")
         if terminal_evidence:
             report['notes'].append('平台已回收的历史任务，按同一任务的已保存成功记录、退出码和产物摘要核验；不改变训练或评测放行条件。')
         file = now.astimezone(LOCAL).strftime('%Y%m%dT%H%M%S') + f'-v{REPORT_VERSION}.html'
@@ -622,7 +721,7 @@ def publish(root, out, now=None, lookup_missing=None):
                   'source_sha256': {str(p): hashlib.sha256(b).hexdigest() for p, b in zip(source_paths, raw)},
                   'watch_config_sha256': hashlib.sha256(config_raw).hexdigest(),
                   'retained_terminal_evidence': terminal_evidence, 'official_reference_evidence': reference_evidence,
-                  'recorded_acceptance_evidence': history,
+                  'recorded_acceptance_evidence': history, 'synthetic_page_exposure': exposure,
                   'acceptance_sha256': acceptance_hashes,
                   'log_evidence': {k: {f: v[f] for f in ('mtime', 'tail_sha256', 'bytes_read') if f in v}
                                    for k, v in logs.items()}}
