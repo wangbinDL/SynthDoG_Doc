@@ -7,6 +7,7 @@ UTF-8 declared first); each page reads only local JSON summaries.
 import argparse
 import base64
 import csv
+import hashlib
 import html
 import io
 import json
@@ -562,6 +563,32 @@ def pilot_stage_comparison_table(pilot):
             '原模型、B、C 在两种预测方式下分别生成多少 token？查看逐项得分、整页数和裁块数。</a></p>')
 
 
+def pilot_real_language_table():
+    """Render the dated B/C analysis, separately from the full benchmark matrix."""
+    path = Path(__file__).resolve().parents[1] / 'docs/pilot_real_language_results_20261204.json'
+    raw = path.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != 'ad37c611fa21f19dc0a01fe12eb84946de40fc235c4a33a8ae15ca246da7b184':
+        raise ValueError('real language results differ from the verified report')
+    scores = json.loads(raw)['results']
+    subsets = ('in_common_recipe', 'nl_pl', 'full')
+    rows = []
+    for arm, label in [('original-v2', '未微调'), ('arm-b-v2', 'B · 仅合成整页'),
+                       ('arm-c-v2', 'C · 合成整页、布局和裁块')]:
+        for stage, how in [('one_stage', '整页直出'), ('two_stage', '预测布局后逐块识别')]:
+            values = scores[arm][stage]
+            rows.append([label, how, *(fmt(values[k]['overall']) for k in subsets)])
+    support = scores['original-v2']['one_stage']['nl_pl']['metric_pages']
+    return ('<details id="pilot-real-language"><summary>多语言真实集：这批合成训练页未包含的荷兰语和波兰语，效果如何？</summary>'
+            '<p>两种语言合计 177 页（荷兰语 89 页、波兰语 88 页）。只按本轮新增的合成整页分组，'
+            '无法据此判断原模型是否见过这些语言。下表是 12 月 4 日原模型、B 和 C 的分组实测。</p>'
+            + table(['模型', '预测方式', '合成训练页覆盖的 20 种语言（1,706 页）',
+                     '荷兰语＋波兰语（177 页）', '真实全集（1,883 页）'], rows, num_cols=(2, 3, 4))
+            + f'<p class="note">177 页中，有文字、公式、表格评分的分别为 {support["text_edit"]}、'
+            f'{support["formula_cdm"]}、{support["table_teds"]} 页。每项先按自己的有效页取平均，三项再等权；'
+            '公式很少，少数页面即可明显改变分组综合分。C 整页直出的 1 个英文页使用了备用匹配，仍在 20 种语言组和全集内。'
+            'B 的两阶段 0.00 是实际拼页为空。结果为事后描述，未计算分组置信区间。</p></details>')
+
+
 def pilot_cross_arm_table(pilot):
     """Keep all eighteen recipe comparisons visible, including missing results."""
     runs = {run['arm']: run for run in pilot.get('runs', []) if 'arm' in run}
@@ -709,6 +736,7 @@ def three_dataset_table(synth, real):
     out += baseline_effects_table(pilot, D / 'pilot-20261128/eval', table, pilot_delta, PILOT_STAGES)
     out += pilot_stage_comparison_table(pilot)
     out += pilot_cross_arm_table(pilot)
+    out += pilot_real_language_table()
     reference_path = D / 'portal_src/official_odb_reference.json'
     if reference_path.exists():
         refs = json.loads(reference_path.read_text())

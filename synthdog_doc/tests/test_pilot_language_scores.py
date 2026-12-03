@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-from pilot_language_scores import evaluate, summarize  # noqa: E402
+from pilot_language_scores import evaluate, real_languages, summarize  # noqa: E402
 
 
 def test_subgroups_keep_metric_specific_denominators_and_measured_zero():
@@ -16,6 +16,23 @@ def test_subgroups_keep_metric_specific_denominators_and_measured_zero():
     full = summarize(data, {'a', 'b'})
     assert full['metric_pages'] == {'text_edit': 2, 'formula_cdm': 1, 'table_teds': 1}
     assert full['overall'] == 100 * 0.5 / 3
+
+
+def test_real_languages_use_manifest_not_filename_and_reject_page_reuse(tmp_path):
+    p = tmp_path / 'manifest.jsonl'
+    p.write_text('{"page_id":"name_mentions_en","lang":"pl"}\n{"page_id":"b.png","lang":"nl"}\n')
+    pin = hashlib.sha256(p.read_bytes()).hexdigest()
+    assert real_languages(['b.png', 'name_mentions_en.jpg'], p, pin) == {
+        'b.png': 'nl', 'name_mentions_en.jpg': 'pl'}
+    with pytest.raises(ValueError, match='reused'):
+        real_languages(['name_mentions_en.jpg', 'name_mentions_en.tiff', 'b.png'], p, pin)
+    with pytest.raises(ValueError, match='differ'):
+        real_languages(['name_mentions_en.jpg'], p, pin)
+    p.write_text(p.read_text() + '{"page_id":"b","lang":"en"}\n')
+    with pytest.raises(ValueError, match='changed'):
+        real_languages(['b.png'], p, pin)
+    with pytest.raises(ValueError, match='ambiguous'):
+        real_languages(['b.png'], p, hashlib.sha256(p.read_bytes()).hexdigest())
 
 
 def test_same_full_score_cannot_hide_reassigned_formula_pages(tmp_path):
@@ -52,6 +69,18 @@ def test_same_full_score_cannot_hide_reassigned_formula_pages(tmp_path):
     plan['score_receipts'] = {'model': save(receipt_path, receipt)}
     before = evaluate(tmp_path, tmp_path / 'mix.json', plan)
     assert before['results']['model']['two_stage']['nl_pl']['overall'] is None
+
+    # Staged copies can replace inaccessible storage, but only byte for byte.
+    cache = tmp_path / 'metric-cache'
+    cache.mkdir()
+    staged = cache / results['one_stage']['page_metrics_sha256']
+    staged.write_bytes((tmp_path / 'one_stage.json').read_bytes())
+    gt_copy = tmp_path / 'alternate-gt.json'
+    gt_copy.write_bytes(gt.read_bytes())
+    assert evaluate(tmp_path, tmp_path / 'mix.json', plan, gt_copy=gt_copy, metric_cache=cache) == before
+    staged.write_bytes(staged.read_bytes() + b' ')
+    with pytest.raises(ValueError, match='different evidence'):
+        evaluate(tmp_path, tmp_path / 'mix.json', plan, gt_copy=gt_copy, metric_cache=cache)
 
     rows['formula_cdm'] = {'tijd.png': 1.0}
     results['two_stage']['page_metrics_sha256'] = save(tmp_path / 'two_stage.json', rows)
