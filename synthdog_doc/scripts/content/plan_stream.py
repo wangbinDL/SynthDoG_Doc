@@ -1,0 +1,158 @@
+"""No-reuse production plan: which content pack / news story goes to which shard (render with generate.py --plan).
+
+Every pack of the content root is assigned to at most one document unit, every news story to at most one shard, so no
+body text can be printed twice (stream.py prints each item once inside a document). Units a shard does not reach
+within its page budget stay unprinted and are free for a later run; the page metadata (`stream`) is the ledger.
+
+  python3 plan_stream.py --content /data/synthdog-doc/content_v2 --langs hi,ar --pages 111 --chunk-pages 37 \
+      --out plan.jsonl [--exclude-ledger prev_ledger.json]
+One JSON chunk per line: {"tag","doc_type","lang","seed","pages","units":[...],"stories":[...]} (see stream.py).
+"""
+import argparse
+import hashlib
+import json
+import os
+import random
+import sys
+from collections import defaultdict
+from pathlib import Path
+
+DOC_TYPES = ["paper_single", "paper_double", "exam", "ppt", "report", "textbook", "magazine", "newspaper", "book"]
+PACK_KIND = {"paper_single": "paper", "paper_double": "paper", "exam": "exam", "ppt": "ppt", "report": "report",
+             "textbook": "lesson", "magazine": "feature", "book": "prose"}
+# pages per document (smoke test on the legacy packs; exam from the content_v2 smoke test: 2.8 on finished documents)
+# and the hard cap per document
+PAGES_PER_DOC = {"paper": 5.0, "exam": 2.8, "ppt": 10.0, "report": 3.5, "lesson": 3.0, "feature": 3.5, "prose": 4.0}
+MAX_PAGES = {"paper": 10, "exam": 8, "ppt": 14, "report": 8, "lesson": 6, "feature": 8, "prose": 8}
+# magazine: share of stand-alone pages; stories offered per page. A newspaper page prints ~11 stories (smoke test:
+# 7-14); stories offered but not printed go back to the chunk pool, so the offer only needs a margin, and the pool is
+# split over the chunks in proportion to their demand (scaled down when a language has fewer stories than that).
+MAG_PAGES = {"briefs": 0.08, "contents": 0.07, "adpage": 0.05}
+STORIES = {"newspaper": 14, "briefs": 6, "contents": 14, "feature_filler": 1}
+
+
+def pid(lang, kind, row):
+    body = json.dumps({k: v for k, v in row.items() if not k.startswith("_")}, ensure_ascii=False, sort_keys=True)
+    return hashlib.sha1(f"{lang}|{kind}|{body}".encode("utf-8")).hexdigest()[:12]
+
+
+def load(content, lang, kind):
+    """Packs the renderer will accept (corpus.packs applies the same filters: hedging packs, non-news, short news)."""
+    from synthdog_doc import corpus as C
+    ok = set(C.pack_index(lang, kind))
+    p = Path(content) / lang / f"{kind}.jsonl"
+    rows = [json.loads(x) for x in open(p, encoding="utf-8") if x.strip()] if p.exists() else []
+    return [{"_idx": r["_idx"], "_pid": r.get("_pid") or pid(lang, kind, r), "fmt": r.get("format")}
+            for r in rows if r["_idx"] in ok]
+
+
+def photo_counts(lang, kind):
+    """Usable large photos per pack, as the renderer sees them (current pack version, file present)."""
+    from synthdog_doc import corpus as C
+    return {i: len([q for q in r.get("_photos") or [] if (q.get("w") or 0) >= 700])
+            for i, r in C.pack_index(lang, kind).items()}
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--content", required=True)
+    ap.add_argument("--langs", required=True)
+    ap.add_argument("--types", default=",".join(DOC_TYPES))
+    ap.add_argument("--pages", type=int, default=111, help="pages per language x document type")
+    ap.add_argument("--chunk-pages", type=int, default=37, help="page budget of one shard")
+    ap.add_argument("--slack", type=float, default=1.3, help="document units per shard: budget / pages_per_doc x slack")
+    ap.add_argument("--seed", type=int, default=1129)
+    ap.add_argument("--exclude-ledger", default=None, help="JSON {lang: {kind: [pids]}, news: {lang: [ids]}} already used")
+    ap.add_argument("--out", required=True)
+    a = ap.parse_args()
+    os.environ["SDD_CONTENT_DIR"] = a.content
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    used = json.loads(Path(a.exclude_ledger).read_text()) if a.exclude_ledger else {}
+    types = a.types.split(",")
+    chunks, summary = [], defaultdict(dict)
+    for lang in a.langs.split(","):
+        rng = random.Random(f"{a.seed}|{lang}")
+        free = {}
+        for kind in sorted(set(PACK_KIND[t] for t in types if t in PACK_KIND)):   # sorted: same plan in every run
+            rows = [r for r in load(a.content, lang, kind) if r["_pid"] not in set(used.get(lang, {}).get(kind, []))]
+            rng.shuffle(rows)
+            free[kind] = rows
+        news = [r for r in load(a.content, lang, "news") if r["_pid"] not in set(used.get("news", {}).get(lang, []))]
+        rng.shuffle(news)
+        ph = photo_counts(lang, "feature")
+        # paper packs are shared by the two paper layouts: alternate
+        lang_chunks = []
+        n_chunks = max(1, round(a.pages / a.chunk_pages))
+        budgets = [a.pages // n_chunks + (1 if k < a.pages % n_chunks else 0) for k in range(n_chunks)]
+        for t in types:
+            kind = PACK_KIND.get(t)
+            for ci, budget in enumerate(budgets):
+                tag = f"{t}__{lang}__c{ci:02d}"
+                ch = {"tag": tag, "doc_type": t, "lang": lang, "seed": rng.randint(1, 10 ** 9), "pages": budget,
+                      "units": []}
+                n_story = 0
+                if t == "newspaper":
+                    ch["units"] = [{"type": "page", "doc_id": f"np{k:03d}"} for k in range(budget)]
+                    n_story = budget * STORIES["newspaper"]
+                else:
+                    n_doc_pages = budget
+                    if t == "magazine":
+                        page_units = []
+                        for role, share in MAG_PAGES.items():
+                            k = max(0, round(budget * share + rng.uniform(-0.5, 0.5)))
+                            page_units += [{"type": "page", "doc_id": f"{role[:2]}{j:02d}", "role": role}
+                                           for j in range(k)]
+                            n_story += k * STORIES.get(role, 0)
+                        n_doc_pages = budget - len(page_units)
+                    n_units = max(1, int(round(n_doc_pages / PAGES_PER_DOC[kind] * a.slack)))
+                    units = []
+                    for k in range(n_units):
+                        if not free[kind]:
+                            break
+                        r = free[kind].pop()
+                        u = {"type": "doc", "doc_id": f"d{k:03d}", "pack_kind": kind, "pack_idx": r["_idx"],
+                             "pack_pid": r["_pid"], "max_pages": MAX_PAGES[kind]}
+                        if t == "magazine":
+                            u["photoessay"] = r["fmt"] != "interview" and ph.get(r["_idx"], 0) >= 2 and rng.random() < 0.3
+                            n_story += STORIES["feature_filler"] * 2
+                        if t == "book":
+                            u["imprint"] = rng.random() < 0.08
+                            u["toc"] = rng.random() < 0.12
+                        units.append(u)
+                    if t == "magazine":
+                        # stand-alone pages between the features
+                        for pu in page_units:
+                            units.insert(rng.randint(0, len(units)), pu)
+                    ch["units"] = units
+                ch["_demand"] = n_story
+                lang_chunks.append(ch)
+        # deal the language's stories: demand-proportional, scaled down if short
+        demand = sum(c["_demand"] for c in lang_chunks)
+        scale = min(1.0, len(news) / demand) if demand else 0.0
+        for ch in lang_chunks:
+            n_story = int(ch.pop("_demand") * scale)
+            if n_story:
+                take, news = news[:n_story], news[n_story:]
+                ch["stories"] = [r["_idx"] for r in take]
+            chunks.append(ch)
+            s = summary[lang].setdefault(ch["doc_type"], {"chunks": 0, "pages": 0, "doc_units": 0, "stories": 0})
+            s["chunks"] += 1
+            s["pages"] += ch["pages"]
+            s["doc_units"] += sum(1 for u in ch["units"] if u["type"] == "doc")
+            s["stories"] += len(ch.get("stories") or [])
+        summary[lang]["_left"] = {k: len(v) for k, v in free.items()}
+        summary[lang]["_left"]["news"] = len(news)
+        summary[lang]["_news_demand"] = demand
+        summary[lang]["_news_scale"] = round(scale, 3)
+    # interleave languages and types so every shard of a worker part mixes content
+    random.Random(a.seed).shuffle(chunks)
+    with open(a.out, "w", encoding="utf-8") as fh:
+        for c in chunks:
+            fh.write(json.dumps(c, ensure_ascii=False) + "\n")
+    Path(a.out).with_suffix(".summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1))
+    short = {lg: dict(s["_left"], news_scale=s["_news_scale"]) for lg, s in summary.items()}
+    print(f"chunks={len(chunks)} pages={sum(c['pages'] for c in chunks)} left={json.dumps(short)}", file=sys.stderr)
+
+
+if __name__ == "__main__":
+    main()

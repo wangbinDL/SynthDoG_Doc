@@ -23,22 +23,41 @@ ACC = ["#c0392b", "#16a085", "#2c3e50", "#d35400", "#8e44ad", "#1f6fb2", "#b8860
 class MagazinePage(Doc):
     def __init__(self, rng, lang, version=0):
         super().__init__("magazine", lang, rng, version)
-        roles = ["opener", "body", "interview", "briefs", "contents", "adpage", "photoessay"]
-        w = [0.3, 0.45, 0.12, 0.13, 0.0, 0.0, 0.0] if version < 2 else (
-            [0.28, 0.36, 0.1, 0.06, 0.1, 0.1, 0.0] if version < 3 else [0.24, 0.3, 0.12, 0.06, 0.09, 0.09, 0.1])
-        self.role = rng.choices(roles, weights=w)[0]
+        AL = C.ALLOC if C.streaming() else None
+        self.fpk = None
+        if AL and AL.get("type") == "page":
+            # no-reuse mode (stream.py): briefs / contents pages print stories of the chunk's news partition,
+            # ad pages are templates
+            self.role = AL.get("role", "briefs")
+        elif AL:
+            # ... and a feature is one document over consecutive pages: opener (or interview / photo essay), body
+            self.fpk = C.pack_index(lang, AL["pack_kind"])[AL["pack_idx"]]
+            if AL.get("page_i", 0) > 0:
+                self.role = "body"
+            elif self.fpk.get("format") == "interview":
+                self.role = "interview"
+            else:
+                self.role = "photoessay" if AL.get("photoessay") else "opener"
+        else:
+            roles = ["opener", "body", "interview", "briefs", "contents", "adpage", "photoessay"]
+            w = [0.3, 0.45, 0.12, 0.13, 0.0, 0.0, 0.0] if version < 2 else (
+                [0.28, 0.36, 0.1, 0.06, 0.1, 0.1, 0.0] if version < 3 else [0.24, 0.3, 0.12, 0.06, 0.09, 0.09, 0.1])
+            self.role = rng.choices(roles, weights=w)[0]
         self.meta.update(page_role=self.role, layout="other_layout")
 
     def feature(self, fmt=None, min_photos=0):
         """Long-form feature (LLM, written natively) flattened to the story structure used by the layout."""
-        pool = [f for f in C.packs(self.lang, "feature") if f.get("sections")]
-        if fmt and self.version >= 3:
-            pool = [f for f in pool if f.get("format") == fmt] or pool
-        if min_photos and self.version >= 3:
-            pool = [f for f in pool if len(f.get("_photos") or []) >= min_photos] or pool
-        if not pool or self.version < 2:
-            return None
-        f = self.rng.choice(pool)
+        if self.fpk is not None:
+            f = self.fpk
+        else:
+            pool = [f for f in C.packs(self.lang, "feature") if f.get("sections")]
+            if fmt and self.version >= 3:
+                pool = [f for f in pool if f.get("format") == fmt] or pool
+            if min_photos and self.version >= 3:
+                pool = [f for f in pool if len(f.get("_photos") or []) >= min_photos] or pool
+            if not pool or self.version < 2:
+                return None
+            f = self.rng.choice(pool)
         body, heads = [], []
         for sec in f.get("sections") or []:
             if sec.get("heading"):
@@ -51,6 +70,17 @@ class MagazinePage(Doc):
                 "author": f.get("author", ""), "format": f.get("format", "feature"), "photo_topic": f.get("photo_topic")}
 
     def story(self):
+        AL = C.ALLOC if C.streaming() else None
+        if AL:
+            # no-reuse mode: an unprinted story of the chunk's partition, reserved until the page is rendered
+            # (stream.StoryPool); its blocks carry data-src="n:<idx>" so printed stories are retired
+            av = AL["pool"].available()
+            if av:
+                st = self.rng.choice(av)
+                AL["pool"].reserve(st["_idx"])
+                return st
+            return {"headline": "", "body": [], "deck": "", "caption": "", "pull_quote": "", "photo_topic": None,
+                    "brief": "", "kicker": "", "_idx": None}
         pool = C.packs(self.lang, "news")
         if not hasattr(self, "_used"):
             self._used = set()
@@ -125,7 +155,12 @@ class MagazinePage(Doc):
                 return res
         fmt = "interview" if self.role == "interview" else None
         need_ph = 1 if (self.role == "opener" and self.version >= 5) else 0
-        st = (self.feature(fmt, min_photos=need_ph) if self.role in ("opener", "body", "interview") else None) or self.story()
+        AL = C.ALLOC if C.streaming() else None
+        if AL and self.role in ("contents", "adpage", "briefs"):
+            st = {}
+        else:
+            st = (self.feature(fmt, min_photos=need_ph) if self.role in ("opener", "body", "interview") else None) \
+                or self.story()
         topic = st.get("photo_topic")
         paras = list(st.get("body") or [])
         art = {"title": st.get("headline", "")}
@@ -200,16 +235,26 @@ class MagazinePage(Doc):
                 for j in range(cols):
                     sb = self.story()
                     a = {"title": sb.get("headline", ""), "paras": sb.get("body") or [""], "topic": sb.get("photo_topic")}
+                    src = f"n:{sb['_idx']}" if AL and sb.get("_idx") is not None else None
                     x = m + (j if not self.rtl else cols - 1 - j) * (cell_w + gap)
                     y = gy + i * (cell_h + gap)
                     hid = f"bx{k}"
-                    inner = self.photo(cell_h * 0.42, topic=a["topic"], box_w=cell_w) + B.heading(a["title"][:100], self.lang, level=3, cls="bh",
-                                                                    kwn=False, fit_lines="2")
+                    inner = self.photo(cell_h * 0.42, topic=a["topic"], box_w=cell_w) + \
+                        B.with_src(B.heading(a["title"][:100], self.lang, level=3, cls="bh", kwn=False, fit_lines="2"), src)
                     zones.append(B.zone(x, y, cell_w, 0, inner, zid=hid, auto_h=True))
-                    zones.append(B.zone(x, y, cell_w, cell_h, "".join(B.para(p, self.lang, cls="mp", hyph=self.hyph())
+                    zones.append(B.zone(x, y, cell_w, cell_h, "".join(B.with_src(B.para(p, self.lang, cls="mp",
+                                                                                         hyph=self.hyph()), src)
                                                                        for p in a["paras"][:4]),
                                         flow=True, cols=1, top_from=f"#{hid}", gap_top=4, zorder=k + 1))
                     k += 1
+            return self.spec("".join(zones), self.css(body_px, acc))
+        if AL:
+            flow = self.stream_flow(AL["items"], st, acc, cw, ncol)
+            if self.version >= 3 and self.role in ("body", "interview", "opener"):
+                flow += self.filler_story(acc)
+            zones.append(B.zone(m, top, cw, H - top - m * 1.4, "".join(flow), flow=True, cols=ncol,
+                                gap=f"{gap:.1f}px", rule=("0.5px solid #999" if r.random() < 0.3 else None), zorder=1,
+                                top_from=top_from, gap_top=body_px * 1.2, balance=True))
             return self.spec("".join(zones), self.css(body_px, acc))
         # body flow with pull quote and inline photo
         first = True
@@ -269,20 +314,30 @@ class MagazinePage(Doc):
         items = []
         page = r.randint(4, 12)
         cur_sec = None
+        AL = C.ALLOC if C.streaming() else None
+        listed = []
         for k in range(r.randint(9, 14)):
             st = self.story()
+            if AL and not st.get("headline"):
+                break
+            listed.append(st)
             sec = C.L(self.lang, r.choice(["Cover story", "Interview", "Feature", "Analysis", "Portrait", "Travel",
                                            "Lifestyle", "Review", "Column", "Special report"]), grp="magazine")
             if sec != cur_sec and r.random() < 0.5:
                 items.append(B.heading(self.upper(sec), self.lang, level=3, cls="csec", style=f"color:{acc}"))
                 cur_sec = sec
             teaser = (st.get("deck") or st.get("brief") or "")[:160]
-            items.append(f'<div class="centry"><div class="cpg" style="color:{acc}" data-cat="text_block" '
-                         f'data-bid="{B.bid("cp")}">{words_html(self.num(page), self.lang)}</div><div class="ctx">'
-                         + B.heading(st.get("headline", "")[:110], self.lang, level=4, cls="cti", kwn=False)
-                         + B.para(teaser, self.lang, cls="cte", split=False) + "</div></div>")
+            entry = (f'<div class="centry"><div class="cpg" style="color:{acc}" data-cat="text_block" '
+                     f'data-bid="{B.bid("cp")}">{words_html(self.num(page), self.lang)}</div><div class="ctx">'
+                     + B.heading(st.get("headline", "")[:110], self.lang, level=4, cls="cti", kwn=False)
+                     + B.para(teaser, self.lang, cls="cte", split=False) + "</div></div>")
+            items.append(B.with_src(entry, f"n:{st['_idx']}" if AL else None))
             page += r.randint(2, 9)
-        photos = [p for p in (self.story().get("_photos") or [])]
+        if AL:
+            own = next((s_ for s_ in listed if s_.get("_photos")), {})
+            photos, ph_src = list(own.get("_photos") or []), (f"n:{own['_idx']}" if own else None)
+        else:
+            photos, ph_src = [p for p in (self.story().get("_photos") or [])], None
         two = r.random() < 0.6 and photos
         colw = cw * (0.58 if two else 1.0)
         x = m if not self.rtl else m + cw - colw
@@ -295,24 +350,72 @@ class MagazinePage(Doc):
             zones.append(B.zone(px, m + body_px * 6, cw - colw - 0.25 * IN, H * 0.5,
                                 f'<div class="mphoto" data-cat="figure" data-bid="{B.bid("f")}" data-group="{g}" '
                                 f'style="height:{H * 0.42:.1f}px;background-image:url(\'file://{esc(ph["path"])}\')"></div>'
-                                f'<div class="mcap" data-cat="figure_caption" data-bid="{B.bid("c")}" data-group="{g}">'
+                                f'<div class="mcap" data-cat="figure_caption" data-bid="{B.bid("c")}" data-group="{g}"'
+                                + (f' data-src="{ph_src}"' if ph_src else "") + '>'
                                 f'{words_html(ph.get("caption", ""), self.lang)}</div>'))
         self.meta["page_role"] = "contents"
         return self.spec("".join(zones), self.css(body_px, acc))
 
     def qa_blocks(self, ptxt, acc):
         """Interview paragraph 'Q: ...? A: ...' -> question (bold, accent) and answer paragraphs, labels in bold."""
-        parts = [x.strip() for x in re.split(r"\n+", ptxt) if x.strip()]
-        out = []
-        for part in parts:
-            for seg in re.split(r"(?<=[?؟])\s+(?=\S{1,14}\s?:\s)", part):
-                m = re.match(r"^(\S{1,14}(?:\s\S{1,14})?)\s?:\s+(.+)$", seg, re.S)
-                lab, txt = (m.group(1), m.group(2)) if m else ("", seg)
-                is_q = txt.rstrip().endswith(("?", "؟")) or (lab and lab[:1].lower() in "qpfвसппপস" and len(lab) <= 3)
-                body = (words_html(lab + ": ", self.lang, extra_cls="b") if lab else "") + words_html(txt, self.lang,
-                                                                                                     hyph=self.hyph())
-                cls = "mq" if is_q else "ma"
-                out.append(f'<p class="{cls}" data-cat="text_block" data-bid="{B.bid()}" data-split="1">{body}</p>')
+        return [self.qa_block(lab, txt, is_q) for lab, txt, is_q in qa_parts(ptxt)]
+
+    def qa_block(self, lab, txt, is_q):
+        body = (words_html(lab + ": ", self.lang, extra_cls="b") if lab else "") + words_html(txt, self.lang,
+                                                                                             hyph=self.hyph())
+        cls = "mq" if is_q else "ma"
+        return f'<p class="{cls}" data-cat="text_block" data-bid="{B.bid()}" data-split="1">{body}</p>'
+
+    def stream_flow(self, items, st, acc, cw, ncol):
+        """No-reuse mode: the feature's unplaced items in order (sub-headings, paragraphs or interview Q/A parts,
+        pull quote, the feature's own inline photo, fact box)."""
+        r, f, out = self.rng, self.fpk, []
+        secs = f.get("sections") or []
+        for it in items:
+            k, src = it["kind"], it["src"]
+            if k == "tail":
+                out.append(B.tail_para(it))
+                continue
+            if k == "sh":
+                h = B.heading(secs[it["si"]]["heading"], self.lang, level=3, cls="msub", style=f"color:{acc}")
+            elif k == "p":
+                first = it.get("first")
+                cls = "mp" + (" first" if first else "") + \
+                    (" dropcap" if first and self.typo["caps"] and r.random() < 0.5 else "")
+                h = B.para(str(secs[it["si"]]["paragraphs"][it["pi"]]), self.lang, cls=cls, hyph=self.hyph())
+            elif k == "qa":
+                h = self.qa_block(it["lab"], it["text"], it["q"])
+            elif k == "pq":
+                h = (f'<div class="pq" style="border-color:{acc}">' +
+                     B.span_text(self.L.quotes[0] + f["pull_quotes"][0] + self.L.quotes[1], self.lang, "text_block",
+                                 cls="pqt") + "</div>")
+            elif k == "photo":
+                html, cap = self.own_photo(st, it["k"], cw / ncol * 0.75, cw / ncol)
+                if not html:
+                    continue
+                h = f'<div class="inph" data-shrink="1">{html}{cap}</div>'
+            elif k == "sidebar":
+                sb = f["sidebar"]
+                lis = "".join(B.para("• " + str(x), self.lang, cls="sbi", split=False) for x in (sb.get("items") or [])[:6])
+                h = (f'<div class="sbox" data-float="1" style="border-color:{acc}">'
+                     + B.heading(sb.get("title", ""), self.lang, level=4, cls="sbt", kwn=False, style=f"color:{acc}")
+                     + lis + "</div>")
+            else:
+                continue
+            out.append(B.with_src(h, src))
+        return out
+
+    def filler_story(self, acc):
+        """A short story of the chunk's news partition, printed only into space the feature leaves free (its last
+        page); retired only if the engine printed it."""
+        nx = self.story()
+        if not nx.get("headline"):
+            return []
+        src = f"n:{nx['_idx']}"
+        hd = B.heading(nx.get("headline", ""), self.lang, level=2, cls="msub nexth", style=f"color:{acc}")
+        out = [B.with_src(hd.replace(" data-cat=", ' data-filler="1" data-cat=', 1), src)]
+        for ptxt in (nx.get("body") or [])[:6]:
+            out.append(B.with_src(B.para(ptxt, self.lang, cls="mp", hyph=self.hyph(), extra='data-filler="1"'), src))
         return out
 
     def build_photoessay(self, m, cw, acc, body_px, zones):
@@ -346,8 +449,12 @@ class MagazinePage(Doc):
         grid = (f'<div class="pegrid" style="grid-template-columns:{big_w:.0f}px 1fr">{"".join(cells)}</div>'
                 if len(photos) == 3 else f'<div class="pestack">{"".join(cells)}</div>')
         zones.append(B.zone(m, m, cw, 0, grid, zid="pegrid", auto_h=True, top_from="#mhead", gap_top=body_px))
-        paras = [p for p in (st.get("body") or []) if not str(p).startswith("\u0001")][:6]
-        flow = "".join(B.para(p, self.lang, cls="mp", hyph=self.hyph()) for p in paras)
+        AL = C.ALLOC if C.streaming() else None
+        if AL:
+            flow = "".join(self.stream_flow(AL["items"], st, acc, cw, 3))
+        else:
+            paras = [p for p in (st.get("body") or []) if not str(p).startswith("\u0001")][:6]
+            flow = "".join(B.para(p, self.lang, cls="mp", hyph=self.hyph()) for p in paras)
         zones.append(B.zone(m, m, cw, H - 2.4 * m, flow, flow=True, cols=r.choice([2, 3]), gap="0.2in",
                             top_from="#pegrid", gap_top=body_px, zorder=1, balance=True))
         self.meta["page_role"] = "photoessay"
@@ -439,6 +546,50 @@ class MagazinePage(Doc):
 .pegrid{{display:grid;gap:0.2in;}} .pegrid .pe0{{grid-row:span 2;}}
 .pestack>div{{margin-bottom:0.15in;}}
 """
+
+
+def qa_parts(ptxt):
+    """Interview paragraph -> [(label, text, is_question)]."""
+    out = []
+    for part in [x.strip() for x in re.split(r"\n+", ptxt) if x.strip()]:
+        for seg in re.split(r"(?<=[?؟])\s+(?=\S{1,14}\s?:\s)", part):
+            m = re.match(r"^(\S{1,14}(?:\s\S{1,14})?)\s?:\s+(.+)$", seg, re.S)
+            lab, txt = (m.group(1), m.group(2)) if m else ("", seg)
+            is_q = txt.rstrip().endswith(("?", "؟")) or bool(lab and lab[:1].lower() in "qpfвसппপস" and len(lab) <= 3)
+            out.append((lab, txt, is_q))
+    return out
+
+
+def good_photos(f, min_w=700):
+    return [p for p in (f.get("_photos") or []) if (p.get("w") or 0) >= min_w]
+
+
+def stream_items(rng, lang, version, doc_type):
+    """Ordered items of one feature: sub-headings and paragraphs (interviews: one item per question / answer),
+    the pull quote after the third paragraph, the feature's next own photo after the fifth, the fact box after the
+    eighth. Photo 0 belongs to the opener; a photo essay opener prints the first three large photos."""
+    AL = C.ALLOC
+    f = C.pack_index(lang, AL["pack_kind"])[AL["pack_idx"]]
+    qa = f.get("format") == "interview" and version >= 3
+    n_ph = len([p for p in (f.get("_photos") or []) if p.get("w")])
+    k_ph = 3 if AL.get("photoessay") else 1
+    items, n = [], 0
+    for si, sec in enumerate(f.get("sections") or []):
+        if sec.get("heading"):
+            items.append({"kind": "sh", "si": si})
+        for pi, ptxt in enumerate(sec.get("paragraphs") or []):
+            if qa:
+                items += [{"kind": "qa", "lab": lab, "text": txt, "q": q} for lab, txt, q in qa_parts(str(ptxt))]
+            else:
+                items.append({"kind": "p", "si": si, "pi": pi, "first": n == 0})
+            n += 1
+            if n == 3 and (f.get("pull_quotes") or [""])[0] and rng.random() < 0.7:
+                items.append({"kind": "pq"})
+            if n == 5 and version >= 4 and k_ph < n_ph and rng.random() < 0.6:
+                items.append({"kind": "photo", "k": k_ph})
+            if n == 8 and isinstance(f.get("sidebar"), dict):
+                items.append({"kind": "sidebar"})
+    return items
 
 
 def make(rng, lang, version=0):

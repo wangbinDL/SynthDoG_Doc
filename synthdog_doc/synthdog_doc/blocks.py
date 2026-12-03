@@ -1,5 +1,6 @@
 """HTML block emitters shared by all document templates (each emits annotated, tokenised markup)."""
 import itertools
+import re
 
 from .textkit import esc, sanitize_latex, words_html
 
@@ -144,3 +145,20 @@ def logo_mark(name, script, rng):
 
 def img(path, style="width:100%;height:auto;display:block;"):
     return f'<img src="file://{esc(path)}" style="{style}">'
+
+
+def with_src(html, src):
+    """Mark the outermost element of a flow block with its source item id (no-reuse streaming, see stream.py)."""
+    m = re.match(r"\s*<([a-zA-Z0-9]+)", html or "")
+    if not m or src is None:
+        return html
+    return html[:m.end()] + f' data-src="{esc(str(src))}"' + html[m.end():]
+
+
+def tail_para(item):
+    """The unplaced rest of a paragraph split at the end of the previous page: the engine's own tokens, verbatim."""
+    cls = [c for c in (item.get("cls") or "").split() if c not in ("split-head", "first", "dropcap", "cont")] + ["cont"]
+    tag = item.get("tag") or "p"
+    tag = tag if tag in ("p", "div", "li", "blockquote") else "p"
+    return (f'<{tag} class="{esc(" ".join(cls))}" data-cat="{esc(item.get("cat") or "text_block")}" data-bid="{bid("c")}" '
+            f'data-split="1" data-src="{esc(str(item["src"]))}">{item["html"]}</{tag}>')

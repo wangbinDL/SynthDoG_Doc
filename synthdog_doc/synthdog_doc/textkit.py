@@ -23,6 +23,19 @@ _UNI_SUB = dict(zip("₀₁₂₃₄₅₆₇₈₉ₐₑₒₓₕₖₗₘₙ�
 _UNI_SUB_RE = re.compile("([" + "".join(_UNI_SUB) + "]+)")
 
 
+# a Unicode subscript glued to a one-letter variable inside space-less text ("λⱼ为条目载荷"): there the "word" is a whole
+# clause, and converting the clause would make it one math token wider than any column (the block is then dropped)
+_UNI_VAR = re.compile(r"(?<![A-Za-z0-9$\\])([A-Za-zα-ωΑ-Ω])([" + "".join(_UNI_SUB) + r"]+)")
+
+
+def uni_sub_wrap(text):
+    """λⱼ -> $λ_{j}$ for the variables of space-less text, outside existing $...$ spans."""
+    parts = _LATEX_INLINE.split(text) if "$" in text else [text]
+    return "".join(p if (p.startswith("$") and p.endswith("$") and len(p) > 2) else
+                   _UNI_VAR.sub(lambda g: "$" + g.group(1) + "_{" + "".join(_UNI_SUB[c] for c in g.group(2)) + "}$", p)
+                   for p in parts)
+
+
 def _uni_sub_to_latex(word):
     m = re.match(r"^(\W*)(.*?)(\W*)$", word)
     pre, core, post = m.group(1), m.group(2), m.group(3)
@@ -363,6 +376,9 @@ def words_html(text, lang=None, hyph=False, cls="w", digits=False, extra_cls="")
         text = re.sub(r"\$(?=\d[\d.,]*(?:\s|$|[^\d$]))(?![^$]*[\\^_{}])", "\uE000", text)
     if _segment_of(lang) == "cjk" and re.search(r"[_^]", text):
         text = cjk_math_wrap(text)
+    spaceless = _segment_of(lang) in ("cjk", "thai")
+    if spaceless and _UNI_SUB_RE.search(text):
+        text = uni_sub_wrap(text)
     short_cjk = len(text.strip()) <= 40
     parts = _LATEX_INLINE.split(text) if "$" in text else [text]
     last_part = max((i for i, pt in enumerate(parts) if pt and not pt.startswith("$")), default=-1)
@@ -393,7 +409,9 @@ def words_html(text, lang=None, hyph=False, cls="w", digits=False, extra_cls="")
                 # Arabic-script conjunction glued to a variable ("وu_{i-1}"): prefix as text, variable as math
                 out.append(f'<span class="{cls}">{esc(gl.group(1))}</span>')
                 word = gl.group(2)
-            us = _uni_sub_to_latex(word)
+            # a token of space-less script is a clause: never turn it into one math token as a whole
+            clause = spaceless and (_CJK_CHAR.search(word) or re.search(r"[\u0e00-\u0e7f]", word))
+            us = None if clause else _uni_sub_to_latex(word)
             if us:                               # "Yᵢⱼ," -> $Y_{ij}$ + ","
                 pre, core, post = us
                 out.append((f'<span class="{cls}">{esc(pre)}</span>' if pre else "") +
@@ -402,7 +420,7 @@ def words_html(text, lang=None, hyph=False, cls="w", digits=False, extra_cls="")
                             (" " if space else "")))
                 continue
             mm = _MATHY.match(word)
-            if not mm and "\\" in word and re.search(r"[_^]", word) and "://" not in word:
+            if not mm and not clause and "\\" in word and re.search(r"[_^]", word) and "://" not in word:
                 # e.g. "SE(\hat{β}_j)," -- LaTeX inside a function call: the whole token is math
                 m2 = re.match(r"^(.*?)([.,;:]*)$", word)
                 mm = m2 if m2 and m2.group(1) else None
@@ -436,7 +454,16 @@ def words_html(text, lang=None, hyph=False, cls="w", digits=False, extra_cls="")
                 out.append(f'<span class="{c} seg">{esc(word)}{" " if space else ""}</span>')
                 continue
             out.append(f'<span class="{c}">{esc(word)}{" " if space else ""}</span>')
-    return "".join(out)
+    html = "".join(out)
+    if _segment_of(lang) in ("cjk", "thai"):
+        # tokens are white-space:nowrap in these scripts (render.py), which also makes a token's trailing space
+        # unbreakable: a line of Latin words (an English reference in a Chinese paper) could not wrap, overflowed the
+        # column and was dropped. A <wbr> after the space keeps it a line-break opportunity.
+        html = _TRAIL_SP.sub(r"\1<wbr>", html)
+    return html
+
+
+_TRAIL_SP = re.compile(r'(<span class="w[^"]*">[^<]* </span>)(?=.)')
 
 
 def rich_html(segments, lang=None, hyph=False):

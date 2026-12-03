@@ -103,7 +103,7 @@
     // widow control: a tail of 1-3 tokens would sit alone at the top of the next column; move the head's last
     // line down with it
     if (n - lo <= 3 && lo > 8) {
-      const topOf = (nd) => (nd && nd.nodeType === 1 ? nd.getBoundingClientRect().top : null);
+      const topOf = (nd) => (nd && nd.nodeType === 1 && nd.tagName !== 'WBR' ? nd.getBoundingClientRect().top : null);
       let lastTop = null;
       for (let i = lo - 1; i >= 0 && lastTop === null; i--) lastTop = topOf(p.childNodes[i]);
       let k = lo;
@@ -119,6 +119,7 @@
     // widow control: tail needs >= minTail lines; measure by temporarily attaching
     p.classList.add('split-head');
     SDD.splits++;
+    (SDD.tails = SDD.tails || []).push(tail);   // streamed documents carry an unplaced tail to the next page
     return tail;
   }
 
@@ -236,6 +237,7 @@
             else parts.push(k);
           });
           parts.forEach((k) => { if (!k.classList.contains('qwrap')) k.dataset.unwrapped = '1'; });
+          if (b.dataset.src) parts.forEach((k) => { if (k.nodeType === 1 && !k.dataset.src) k.dataset.src = b.dataset.src; });
           flow.splice(bi + 1, 0, ...parts);
           SDD.unwrapped = (SDD.unwrapped || 0) + 1;
           continue;
@@ -268,6 +270,7 @@
           });
           // nested question blocks keep the right to be unwrapped themselves
           parts.forEach((k) => { if (!k.classList.contains('qwrap')) k.dataset.unwrapped = '1'; });
+          if (b.dataset.src) parts.forEach((k) => { if (k.nodeType === 1 && !k.dataset.src) k.dataset.src = b.dataset.src; });
           flow.splice(bi + 1, 0, ...parts);
           SDD.unwrapped = (SDD.unwrapped || 0) + 1;
           continue;
@@ -387,6 +390,7 @@
       !src.querySelector('img');
     const snap = want ? src.cloneNode(true) : null;
     const d0 = SDD.dropped, s0 = SDD.splits;
+    const t0 = (SDD.tails = SDD.tails || []).length;
     SDD.flowZone(zone);
     if (!want || SDD.dropped > d0) return;
     const wrap = zone.querySelector(':scope > .cols');
@@ -403,6 +407,7 @@
       zone.insertBefore(snap.cloneNode(true), zone.firstChild);
       zone.dataset.colh = String(h);
       SDD.dropped = d0; SDD.splits = s0;
+      SDD.tails.length = t0;          // tails of a discarded pass are not unplaced text
       SDD.flowZone(zone);
       return SDD.dropped === d0;
     };
@@ -911,6 +916,15 @@
       const dpr = window.devicePixelRatio || 1;
       upscale = Math.max(upscale, Math.max(r.width / nw, r.height / nh) * dpr);
     });
-    return { blocks, page: { w: pr.width, h: pr.height }, stats: { clipped_tokens: clipped, dropped: SDD.dropped, splits: SDD.splits, mathErrors: SDD.mathErrors, img_upscale: Math.round(upscale * 100) / 100, head_overflow: SDD.headOverflow || 0, head_trim: SDD.headTrim || 0 } };
+    // streamed documents: which source items ended up on the page, and the unplaced tails of split paragraphs
+    const placedSrc = new Set();
+    page.querySelectorAll('[data-src]').forEach((el) => {
+      if (el.closest('.src')) return;
+      if (visibleRect(el, pr) || el.querySelector('[data-cat]')) placedSrc.add(el.dataset.src);
+    });
+    const tails = (SDD.tails || []).filter((t) => !t.isConnected && t.dataset.src && t.childNodes.length)
+      .map((t) => ({ src: t.dataset.src, html: t.innerHTML, cls: t.className, cat: t.dataset.cat || 'text_block',
+        tag: t.tagName.toLowerCase() }));
+    return { blocks, page: { w: pr.width, h: pr.height }, stats: { clipped_tokens: clipped, dropped: SDD.dropped, splits: SDD.splits, mathErrors: SDD.mathErrors, img_upscale: Math.round(upscale * 100) / 100, head_overflow: SDD.headOverflow || 0, head_trim: SDD.headTrim || 0, placed_src: Array.from(placedSrc), tails } };
   };
 })();
