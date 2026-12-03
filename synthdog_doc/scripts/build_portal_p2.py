@@ -486,7 +486,10 @@ def pilot_stage_comparison_table(pilot):
             '“共同正常非空”只统计两种预测均正常结束且非空的页面，另算该子集内分差；'
             '它用于观察截断、空输出以外的差异，不是全量差距的因果解释。'
             '正常结束不代表识别正确；子集缺少公式或表格等分项时不填综合分。'
-            '† 表示参与比较的评分有匹配回退或降级，完整页数仍保留；通过数值核验不等于没有评分回退。</p>')
+            '† 表示参与比较的评分有匹配回退或降级，完整页数仍保留；通过数值核验不等于没有评分回退。</p>'
+            '<p class="note"><a href="https://github.com/wangbinDL/SynthDoG_Doc/blob/'
+            'e6b9d025da7b6b19efa88cb88cd0e2f59a0fe4cb/synthdog_doc/docs/pilot_stage_work_20261204.md">'
+            '原模型、B、C 在两种预测方式下分别生成多少 token？查看逐项得分、整页数和裁块数。</a></p>')
 
 
 def pilot_cross_arm_table(pilot):
