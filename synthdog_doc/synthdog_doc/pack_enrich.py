@@ -15,7 +15,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from . import llm
-from .langs import LANG_ORDER, LANGS
+from .langs import LANGS, TOP20
 
 CONTENT = Path("/data/synthdog-doc/content")
 
@@ -64,13 +64,14 @@ REPORT JSON:
 _lock = threading.Lock()
 
 
-def job(kind, lang, pack, model, effort):
+def job(kind, lang, pack, model, effort, key="mid"):
     L = LANGS[lang]
     slim = {k: v for k, v in pack.items() if not k.startswith("_")}
     tpl = PAPER_X if kind == "paper" else REPORT_X
     prompt = tpl.format(lname=L.name, countries=", ".join(L.countries),
                         pack=json.dumps(slim, ensure_ascii=False)[:24000])
-    text, meta = llm.call(model, prompt, max_tokens=12000, effort=effort, timeout=900, json_mode="sol" in model)
+    text, meta = llm.call(model, prompt, max_tokens=12000, effort=effort, timeout=900, json_mode="sol" in model,
+                          key=key)
     obj = llm.extract_json(text)
     if isinstance(obj, list):
         obj = next((x for x in obj if isinstance(x, dict)), {})
@@ -89,8 +90,10 @@ def main():
     global CONTENT
     ap = argparse.ArgumentParser()
     ap.add_argument("--kind", choices=["paper", "report"], required=True)
-    ap.add_argument("--langs", default=",".join(LANG_ORDER))
-    ap.add_argument("--model", default="gpt-6.1-sol")
+    ap.add_argument("--langs", default=",".join(TOP20))   # the production set (LANG_ORDER is the legacy 10)
+    ap.add_argument("--model", default="pool:sol")
+    ap.add_argument("--key", default="mid")
+    ap.add_argument("--cap", type=int, default=48, help="requests in flight per route of a pool in this process")
     ap.add_argument("--effort", default="low")
     ap.add_argument("--workers", type=int, default=12)
     ap.add_argument("--content", default=str(CONTENT), help="content root")
@@ -98,7 +101,9 @@ def main():
     ap.add_argument("--only", default=None, help="JSON {lang: [pack _pid]}: enrich only these packs (e.g. the planned ones)")
     a = ap.parse_args()
     CONTENT = Path(a.content)
-    if a.rps:
+    if a.model.startswith("pool:"):
+        llm.set_pool_cap(a.model[5:], a.cap)
+    elif a.rps:
         llm.set_rate(a.model, a.rps)
     jobs = []
     for lang in a.langs.split(","):
@@ -133,7 +138,7 @@ def main():
     print("jobs", len(jobs), flush=True)
     ok = fail = 0
     with ThreadPoolExecutor(a.workers) as ex:
-        futs = {ex.submit(job, a.kind, l, p, a.model, a.effort): (l, p["_idx"]) for l, p in jobs}
+        futs = {ex.submit(job, a.kind, l, p, a.model, a.effort, a.key): (l, p["_idx"]) for l, p in jobs}
         for f in as_completed(futs):
             try:
                 f.result()

@@ -29,6 +29,10 @@ MAX_PAGES = {"paper": 10, "exam": 8, "ppt": 14, "report": 8, "lesson": 6, "featu
 # split over the chunks in proportion to their demand (scaled down when a language has fewer stories than that).
 MAG_PAGES = {"briefs": 0.08, "contents": 0.07, "adpage": 0.05}
 STORIES = {"newspaper": 14, "briefs": 6, "contents": 14, "feature_filler": 1}
+# document units offered per shard = budget / pages per doc x slack; book documents (free: library text, no LLM) get
+# more, since their length varies most by language (2M canary: th / it / zh-Hans book shards ran out of documents at
+# 84-95 % of their pages with 1.3)
+SLACK_KIND = {"prose": 1.5}
 
 
 def pid(lang, kind, row):
@@ -42,8 +46,34 @@ def load(content, lang, kind):
     ok = set(C.pack_index(lang, kind))
     p = Path(content) / lang / f"{kind}.jsonl"
     rows = [json.loads(x) for x in open(p, encoding="utf-8") if x.strip()] if p.exists() else []
-    return [{"_idx": r["_idx"], "_pid": r.get("_pid") or pid(lang, kind, r), "fmt": r.get("format")}
-            for r in rows if r["_idx"] in ok]
+    return [{"_idx": r["_idx"], "_pid": r.get("_pid") or pid(lang, kind, r), "fmt": r.get("format"),
+             "_roll_n": r.get("_roll_n") or 0} for r in rows if r["_idx"] in ok]
+
+
+def front_load_carried(lang_chunks):
+    """Carried packs (rolled over from earlier waves) into the first document slots of the chunks. A chunk prints its
+    first ~60-70 % of units (the rest is the slack); carried packs dealt in pop order filled whole early chunks, tail
+    slots included, missed print again and retired (2M run a09: roll-2 papers printed 96 % in the front half of a
+    chunk, 7 % in the back half). Slots stay where they are; packs (with their photo-essay flag) are re-dealt: the
+    first slot of every chunk, then the second, ... take the carried packs, most-rolled first."""
+    by_kind = defaultdict(list)
+    for ci, ch in enumerate(lang_chunks):
+        for u in ch["units"]:
+            if u.get("type") == "doc":
+                by_kind[u["pack_kind"]].append((ci, u))
+    for slots in by_kind.values():
+        packs = [{k: u[k] for k in ("pack_idx", "pack_pid", "_roll", "photoessay") if k in u} for _, u in slots]
+        if not any(p.get("_roll") for p in packs):
+            continue
+        packs.sort(key=lambda p: -(p.get("_roll") or 0))          # stable: the plan's order within a roll count
+        seen, ranked = defaultdict(int), []
+        for ci, u in slots:
+            ranked.append((seen[ci], ci, u))
+            seen[ci] += 1
+        ranked.sort(key=lambda x: (x[0], x[1]))
+        for (_, _, u), p in zip(ranked, packs):
+            u.pop("photoessay", None)
+            u.update(p)
 
 
 def photo_counts(lang, kind):
@@ -63,11 +93,16 @@ def main():
     ap.add_argument("--slack", type=float, default=1.3, help="document units per shard: budget / pages_per_doc x slack")
     ap.add_argument("--seed", type=int, default=1129)
     ap.add_argument("--exclude-ledger", default=None, help="JSON {lang: {kind: [pids]}, news: {lang: [ids]}} already used")
+    ap.add_argument("--pages-by-lang", default=None, help="JSON {lang: pages}: per-language pages (overrides --pages)")
+    ap.add_argument("--slack-prose", type=float, default=None, help="document units slack of book shards (default 1.5)")
     ap.add_argument("--out", required=True)
     a = ap.parse_args()
     os.environ["SDD_CONTENT_DIR"] = a.content
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
     used = json.loads(Path(a.exclude_ledger).read_text()) if a.exclude_ledger else {}
+    pages_by = json.loads(a.pages_by_lang) if a.pages_by_lang else {}
+    if a.slack_prose:
+        SLACK_KIND["prose"] = a.slack_prose
     types = a.types.split(",")
     chunks, summary = [], defaultdict(dict)
     for lang in a.langs.split(","):
@@ -76,14 +111,17 @@ def main():
         for kind in sorted(set(PACK_KIND[t] for t in types if t in PACK_KIND)):   # sorted: same plan in every run
             rows = [r for r in load(a.content, lang, kind) if r["_pid"] not in set(used.get(lang, {}).get(kind, []))]
             rng.shuffle(rows)
-            free[kind] = rows
+            rows.sort(key=lambda r: r["_roll_n"])   # carried items first (popped from the end), else after a second
+            free[kind] = rows                        # unprinted wave they retire (2M canary w05: 5-34 % of printed)
         news = [r for r in load(a.content, lang, "news") if r["_pid"] not in set(used.get("news", {}).get(lang, []))]
         rng.shuffle(news)
+        news.sort(key=lambda r: -r["_roll_n"])          # carried stories first (dealt from the front)
         ph = photo_counts(lang, "feature")
         # paper packs are shared by the two paper layouts: alternate
         lang_chunks = []
-        n_chunks = max(1, round(a.pages / a.chunk_pages))
-        budgets = [a.pages // n_chunks + (1 if k < a.pages % n_chunks else 0) for k in range(n_chunks)]
+        pages = int(pages_by.get(lang, a.pages))
+        n_chunks = max(1, round(pages / a.chunk_pages))
+        budgets = [pages // n_chunks + (1 if k < pages % n_chunks else 0) for k in range(n_chunks)]
         for t in types:
             kind = PACK_KIND.get(t)
             for ci, budget in enumerate(budgets):
@@ -104,14 +142,14 @@ def main():
                                            for j in range(k)]
                             n_story += k * STORIES.get(role, 0)
                         n_doc_pages = budget - len(page_units)
-                    n_units = max(1, int(round(n_doc_pages / PAGES_PER_DOC[kind] * a.slack)))
+                    n_units = max(1, int(round(n_doc_pages / PAGES_PER_DOC[kind] * SLACK_KIND.get(kind, a.slack))))
                     units = []
                     for k in range(n_units):
                         if not free[kind]:
                             break
                         r = free[kind].pop()
                         u = {"type": "doc", "doc_id": f"d{k:03d}", "pack_kind": kind, "pack_idx": r["_idx"],
-                             "pack_pid": r["_pid"], "max_pages": MAX_PAGES[kind]}
+                             "pack_pid": r["_pid"], "max_pages": MAX_PAGES[kind], "_roll": r["_roll_n"]}
                         if t == "magazine":
                             u["photoessay"] = r["fmt"] != "interview" and ph.get(r["_idx"], 0) >= 2 and rng.random() < 0.3
                             n_story += STORIES["feature_filler"] * 2
@@ -126,6 +164,7 @@ def main():
                     ch["units"] = units
                 ch["_demand"] = n_story
                 lang_chunks.append(ch)
+        front_load_carried(lang_chunks)
         # deal the language's stories: demand-proportional, scaled down if short
         demand = sum(c["_demand"] for c in lang_chunks)
         scale = min(1.0, len(news) / demand) if demand else 0.0
@@ -148,6 +187,8 @@ def main():
     random.Random(a.seed).shuffle(chunks)
     with open(a.out, "w", encoding="utf-8") as fh:
         for c in chunks:
+            for u in c["units"]:
+                u.pop("_roll", None)
             fh.write(json.dumps(c, ensure_ascii=False) + "\n")
     Path(a.out).with_suffix(".summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1))
     short = {lg: dict(s["_left"], news_scale=s["_news_scale"]) for lg, s in summary.items()}

@@ -28,9 +28,14 @@ from synthdog_doc.langs import LANGS  # noqa: E402
 
 PRICE = {  # (input, output) USD / 1M tokens -- assumptions (CCG round 2), reasoning tokens billed as output
     "sol-low": (1.25, 10.0), "deepseek-flash": (0.3, 1.2), "sonnet-low": (3.0, 15.0), "gemini-low": (2.0, 12.0),
-    "step5": (0.5, 2.0), "qwen27-local": (0.0, 0.0)}   # self-hosted: priced by GPU time instead (see production.json)
+    "step5": (0.5, 2.0), "qwen27-local": (0.0, 0.0),
+    "ds-default": (0.3, 1.2), "ds-low": (0.3, 1.2), "ds-none": (0.3, 1.2),   # DeepSeek reasoning effort (scale-2m)
+    "ex-legacy": (1.25, 10.0), "ex-v2.3": (1.25, 10.0), "ex-v2.4": (1.25, 10.0)}   # exam prompt styles (scale-2m)   # self-hosted: priced by GPU time instead (see production.json)
 FAMILY = {"sol-low": "gpt", "deepseek-flash": "deepseek", "sonnet-low": "claude", "gemini-low": "gemini", "step5": "step",
-          "qwen27-local": "qwen", "qwen27-think": "qwen"}
+          "qwen27-local": "qwen", "qwen27-think": "qwen", "ds-default": "deepseek", "ds-low": "deepseek",
+          "ds-none": "deepseek", "ex-legacy": "gpt", "ex-v2.3": "gpt", "ex-v2.4": "gpt"}
+JUDGES = {"opus": ("claude-opus-5-5-pretrain", "main", "medium"), "astra": ("gpt-6-astra", "main", "high"),
+          "gemini": (None, "mid", "high")}   # --judge; gemini's model id comes from the mid key's pin
 JUDGE_PROMPT = """You are a senior native {lname} editor in {countries}. Two candidate content packs (A and B) were
 written for a realistic printed {kind_desc}. Judge which one is better as authentic {lname} document content:
 - native fluency (reads like original {lname} writing, not translation), correct orthography and script
@@ -122,6 +127,7 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--workers", type=int, default=12)
     ap.add_argument("--seed", type=int, default=7)
+    ap.add_argument("--judge", default="auto", help="auto (a family other than both sides) or opus / astra / gemini")
     a = ap.parse_args()
     langs, kinds = a.langs.split(","), a.kinds.split(",")
     rnd = random.Random(a.seed)
@@ -145,7 +151,8 @@ def main():
                     st[kind]["out_tok"] += o
                     st[kind]["cached_tok"] += c
         stats[cand] = {k: dict(v) for k, v in st.items()}
-    judge_for = lambda cand: ("gemini" if FAMILY.get(cand) == "claude" else "opus")  # noqa: E731
+    judge_for = lambda cand: (a.judge if a.judge != "auto" else  # noqa: E731
+                              "gemini" if FAMILY.get(cand) == "claude" else "opus")
     for cand in a.candidates.split(","):
         for lang in langs:
             for kind in kinds:
@@ -167,11 +174,9 @@ def main():
         A, B = (m, b) if flip else (b, m)
         prompt = JUDGE_PROMPT.format(lname=L.name, countries=", ".join(L.countries), kind_desc=KIND_DESC[kind],
                                      a=render(A, kind), b=render(B, kind))
-        if judge_for(cand) == "gemini":
-            text, _ = llm.call(llm.gemini_model_for_key("mid"), prompt, max_tokens=8000, effort="high", key="mid",
-                               timeout=600)
-        else:
-            text, _ = llm.call("claude-opus-5-5-pretrain", prompt, max_tokens=8000, effort="medium", timeout=600)
+        model, key, effort = JUDGES[judge_for(cand)]
+        text, _ = llm.call(model or llm.gemini_model_for_key(key), prompt, max_tokens=8000, effort=effort, key=key,
+                           timeout=600)
         v = llm.extract_json(text)
         w = v.get("winner")
         cand_side = "A" if flip else "B"

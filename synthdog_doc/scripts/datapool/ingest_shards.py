@@ -53,22 +53,37 @@ for m in man:
     print(json.dumps(rec, ensure_ascii=False), flush=True)
 (root / "_ingest_report_sdd.json").write_text(json.dumps(report, ensure_ascii=False, indent=1))
 today = time.strftime("%Y-%m-%d")
-for ds, desc in (("finepdfs", "HuggingFaceFW/finepdfs：CommonCrawl 真实 PDF 抽取全文（ODC-By），每语种 1 个分片，含 WARC 指针"),
-                 ("fineweb-2", "HuggingFaceFW/fineweb-2：多语种网页正文（ODC-By），每语种 1 个分片")):
+# READMEs keep the shards of earlier ingests: table rows are merged by (config, shard), counts recomputed
+counts = {}
+for ds, desc in (("finepdfs", "HuggingFaceFW/finepdfs：CommonCrawl 真实 PDF 抽取全文（ODC-By），含 WARC 指针"),
+                 ("fineweb-2", "HuggingFaceFW/fineweb-2：多语种网页正文（ODC-By）")):
+    readme = root / ds / "README.md"
+    table = {}
+    if readme.exists():
+        for line in readme.read_text().splitlines():
+            parts = [x.strip() for x in line.strip().strip("|").split("|")]
+            if line.startswith("| ") and len(parts) == 5 and parts[0] not in ("config",) and not parts[0].startswith("---"):
+                table[(parts[0], parts[1])] = line
     rows = [r for r in report if r["dataset"].endswith(ds) and r.get("rows")]
-    if not rows:
+    for r in rows:
+        table[(r["config"], r["shard"])] = (f"| {r['config']} | {r['shard']} | {r['rows']} | {r['size'] / 1e9:.2f} | "
+                                            f"{r['url']} |")
+    if not table:
         continue
-    lines = [f"# {ds}", "", desc, "", f"- 下载：{today}，经数采平台 common_file_downloader（HF commit 固定，见 url）",
-             "- 用途：SynthDoG-Doc 第二阶段大规模真实文本池 / 真实评测集候选", "", "| config | shard | rows | GB | url |",
-             "|---|---|---|---|---|"]
-    for r in sorted(rows, key=lambda r: r["config"]):
-        lines.append(f"| {r['config']} | {r['shard']} | {r['rows']} | {r['size'] / 1e9:.2f} | {r['url']} |")
+    counts[ds] = (len(table), len({k[0] for k in table}))
+    lines = [f"# {ds}", "", f"{desc}；共 {len(table)} 个分片、{counts[ds][1]} 个语种配置", "",
+             f"- 下载：经数采平台 common_file_downloader（HF commit 固定，见 url），最近一次 {today}",
+             "- 用途：SynthDoG-Doc 第二阶段大规模真实文本池 / 真实评测集候选 / 2M 放大的新闻与种子", "",
+             "| config | shard | rows | GB | url |", "|---|---|---|---|---|"] + [table[k] for k in sorted(table)]
     (root / ds / "README.md").write_text("\n".join(lines) + "\n")
 idx = root / "README.md"
 txt = idx.read_text() if idx.exists() else "# public_data\n"
-for ds, line in (("finepdfs", f"- finepdfs/ — HF HuggingFaceFW/finepdfs 每语种 1 分片（30 语种），CommonCrawl 真实 PDF 全文，{today}"),
-                 ("fineweb-2", f"- fineweb-2/ — HF HuggingFaceFW/fineweb-2 每语种 1 分片（28 语种），多语种网页正文，{today}")):
-    if f"- {ds}/" not in txt:
-        txt = txt.rstrip("\n") + "\n" + line + "\n"
+for ds, what in (("finepdfs", "HF HuggingFaceFW/finepdfs，CommonCrawl 真实 PDF 全文"),
+                 ("fineweb-2", "HF HuggingFaceFW/fineweb-2，多语种网页正文")):
+    if ds not in counts:
+        continue
+    line = f"- {ds}/ — {what}，{counts[ds][0]} 个分片（{counts[ds][1]} 个语种配置），{today}"
+    kept = [x for x in txt.splitlines() if not x.startswith(f"- {ds}/")]
+    txt = "\n".join(kept).rstrip("\n") + "\n" + line + "\n"
 idx.write_text(txt)
 print("INGEST_DONE", sum(1 for r in report if r.get("rows")), "/", len(report), flush=True)

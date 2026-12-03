@@ -165,7 +165,9 @@ class Corpus:
             return False
         ends = len(re.findall(r"[.!?।۔؟。！？]", par))
         if ends == 0:
-            return False
+            # Thai ends sentences with a space, not a mark: a Thai paragraph without one is still prose when its
+            # phrases are spaced (this rule dropped most Thai book paragraphs until the 2M v2 top-up wave b28)
+            return bool(re.search(r"[\u0E00-\u0E7F]", par)) and len(par) >= 40 and par.count(" ") >= len(par) / 150
         return len(par) / ends >= (20 if cjk else 40)
 
     def pool_article(self, rng, min_chars=0):
@@ -306,13 +308,14 @@ _RESEARCH_FIG = re.compile(r"dataset|simulat|microscop|annotated|bounding box|de
 
 @lru_cache(maxsize=64)
 def packs(lang, kind):
+    from .imagepool import path_exists   # (imported here: imagepool is not needed by every corpus user)
     rows = [_deep_clean(r, lang) for r in _read_jsonl(_kind_path(lang, kind))]
     pids = {r.get("_idx"): r.get("_pid") for r in rows}
     photos = {d.get("_idx"): d.get("photos") or [] for d in _read_jsonl(_kind_path(lang, kind, "_photos"))
               if not d.get("_pid") or d.get("_pid") == pids.get(d.get("_idx"))}
     if photos:
         for r in rows:
-            ph = [p for p in photos.get(r.get("_idx"), []) if Path(p.get("path", "")).exists()
+            ph = [p for p in photos.get(r.get("_idx"), []) if path_exists(p.get("path", ""))
                   and not (kind in ("news", "feature", "ppt") and _RESEARCH_FIG.search(p.get("subject", "")))
                   and _text_ok(p.get("path"), lang)]
             r["_photos"] = [dict(p, caption=clean_text(p.get("caption", ""), lang)) for p in ph]

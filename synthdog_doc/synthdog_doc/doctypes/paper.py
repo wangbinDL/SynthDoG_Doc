@@ -565,6 +565,7 @@ class PaperPage(Doc):
 .rhrow{{display:flex;justify-content:space-between;align-items:flex-end;height:100%;font-size:{body_px * 0.82:.2f}px;font-style:{ital};gap:1em;line-height:1.25;}}
 .hdrz.ruled .rhrow{{border-bottom:0.7px solid #333;padding-bottom:2px;}}
 .rh{{white-space:nowrap;overflow:hidden;text-overflow:clip;}}
+.rh wbr{{display:none;}}
 .pn,.rhpn{{font-size:{body_px * 0.9:.2f}px;}}
 .ptitle{{font-family:{f_head};font-size:{body_px * self.rng.uniform(1.6, 2.1):.2f}px;line-height:{self.lh(1.2)};font-weight:{bw};text-align:{'center' if self.rng.random() < 0.7 else 'start'};margin:0.2em 0 0.5em;color:{s['accent']};}}
 .authors{{text-align:center;font-size:{body_px * 1.05:.2f}px;margin-bottom:0.3em;}}

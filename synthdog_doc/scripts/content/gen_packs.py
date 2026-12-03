@@ -11,13 +11,16 @@ Compared with the legacy packs (content_gen.py: 10-16 topics per kind cycled by 
   - stable pack id (_pid: language / kind / content hash) and provenance (_topic, _params, _seed_id, _seed_url, _model,
     _prompt_ver, _usage, _time).
 Models (bake-off 2026-11-28): paper -> DeepSeek-v4.1-Flash; exam, ppt, report, lesson, feature -> GPT-6.1-Sol (low).
-GPT-6.1-Sol is called through the paygo id (same model, no per-account concurrency cap shared with other jobs, an
-RPS limit of 10 instead, paced client-side); --paper-model switches paper to it while DeepSeek is unavailable.
+Both are called as route pools of the mid key (llm.POOLS: four Sol routes, one DeepSeek route); --sol-cap / --ds-cap
+are the requests in flight per route in this process, so N processes take 1/N of the per-route cap each (192 for a
+Sol route, 256 for DeepSeek). --paper-model switches paper to another model while DeepSeek is unavailable.
 Every answer is requested in JSON mode and checked against the structure the page builders need (check_pack); a pack
 that fails is regenerated (up to 3 attempts) and never written.
 
   python3 gen_packs.py --out /data/synthdog-doc/content_v2 --langs hi,ar \
       --counts paper=44,exam=38,ppt=14,report=33,lesson=38,feature=42
+  # one wave of the 2M library: job indices [100, 238) of each kind, seeds from the shared seed directory
+  python3 gen_packs.py --out <jfs>/content_2m/w01 --seeds <jfs>/content_2m/seeds --first 100 --counts paper=238,...
 Output: <out>/<lang>/<kind>.jsonl (schema of the legacy packs, so the page builders read them unchanged).
 """
 import argparse
@@ -38,14 +41,31 @@ from synthdog_doc import llm  # noqa: E402
 from synthdog_doc.langs import LANGS  # noqa: E402
 
 PROMPT_VER = "v2.2-20261129"
-SOL = "gpt-6.1-sol-pretrain-paygo"
-DEEPSEEK = "deepseek-v4.1-flash-pretrain"
-MODEL = {"paper": (DEEPSEEK, None), "exam": (SOL, "low"), "ppt": (SOL, "low"), "report": (SOL, "low"),
+# exams of the 2M scale-up (v2.3): grounded in the seed, less common syllabus points, no stock textbook problems -- in the
+# rehearsal 6.2 % of the question paragraphs of wave 2 repeated wave 1 (4.6 % reworded stock problems, 1.6 % verbatim)
+EXAM_STYLE = "legacy"   # v2.3 rejected: blind judges preferred the legacy exams in 96-98 % of pairs
+# v2.4: an exam covers sampled syllabus units of its subject and level (as real unit tests / mid-terms / finals do), so
+# exams spread over the syllabus instead of all testing the same core chapters; no seed grounding (v2.3's random web
+# seeds made questions off-level and contrived). Units: exam_units.json (24 per subject x level, generated once by Sol).
+EXAM_UNITS = json.loads((Path(__file__).with_name("exam_units.json")).read_text(encoding="utf-8"))
+UNITS_PER_KIND = {"quiz": (1, 1), "unit test": (1, 2), "mid-term examination": (2, 3), "mock examination": (4, 6),
+                  "final examination": (4, 6), "national / board examination": (5, 7), "entrance examination": (4, 6)}
+EXAM_THEMES = ["a local industry or workplace", "a sports club or tournament", "market prices and household budgets",
+               "weather and climate records", "a school or community event", "public transport timetables",
+               "cooking and recipes", "a festival or holiday", "a historical site or museum", "a public health campaign",
+               "an environmental survey", "agriculture and fisheries", "a construction or engineering project",
+               "music, film or literature", "a small business", "travel and tourism", "a science fair experiment",
+               "local government and elections", "a library or archive", "energy use at home"]
+SOL = "pool:sol"
+DEEPSEEK = "pool:deepseek"
+# paper effort "low" (2026-11-30, 200 papers x 3 efforts, blind pairs judged by Opus / Astra / Gemini: low not worse than
+# the default in 51-57 % of pairs with equal scores, 22 % fewer output tokens; "none" lost 71-77 % of pairs)
+MODEL = {"paper": (DEEPSEEK, "low"), "exam": (SOL, "low"), "ppt": (SOL, "low"), "report": (SOL, "low"),
          "lesson": (SOL, "low"), "feature": (SOL, "low")}
 # per-model request concurrency and request rate (paygo Sol: 10 requests / s per account, shared with news_edit.py)
-CONC = {SOL: 112, DEEPSEEK: 64}   # paper takes ~5 min per pack (DeepSeek reasoning) or ~4 min (Sol)
+CONC = {SOL: 4 * 48, DEEPSEEK: 64}   # requests in flight per process (set from --sol-cap / --ds-cap in main)
 FALLBACK = {DEEPSEEK: (SOL, "low")}       # used for a pack whose model is unavailable (HTTP 503 / offline)
-RPS = {SOL: 2.5, DEEPSEEK: 1.5}   # all jobs together stay under the 10 req/s account limit (news_edit: 3.5)
+RPS = {"gpt-6.1-sol-pretrain-paygo": 2.5, "deepseek-v4.1-flash-pretrain": 1.5}   # paced ids (main key, 10 req/s)
 ATTEMPTS = 3
 _down = {}                                # model -> time until which it is treated as unavailable
 
@@ -204,7 +224,25 @@ def topic_and_params(kind, rng):
                 "mathnote": "Use LaTeX $...$ for all formulas; include calculation questions." if mathy else ""}
         struct = (f"{p['questions']} questions in {p['sections']} sections; question mix: {p['emphasis']}; a {ek} for "
                   f"{level}")
-        return fill, {"subject": subj, "level": level, "exam_kind": ek}, p, struct
+        if EXAM_STYLE == "v2.4" and EXAM_UNITS.get(f"{subj}|{level}"):
+            lo, hi = UNITS_PER_KIND.get(ek, (3, 5))
+            units = rng.sample(EXAM_UNITS[f"{subj}|{level}"], rng.randint(lo, hi))
+            p["units"] = units
+            struct += (f". This paper covers only these syllabus units: {'; '.join(units)}. Write fresh questions on them "
+                       f"with level-appropriate, realistic contexts and your own numbers; do not reproduce the stock worked "
+                       f"examples that most textbooks use")
+        if EXAM_STYLE == "v2.3":
+            themes = rng.sample(EXAM_THEMES, 3)
+            p["themes"] = themes
+            struct += (f". Originality rules: build at least half of the questions on the specific content of the topic "
+                       f"seed (its facts, places, people's roles, quantities and situations: passages paraphrase it, "
+                       f"calculations use quantities from it); pick 3-5 less common syllabus points of {subj} at this "
+                       f"level rather than the most common chapters; set the other questions in concrete situations "
+                       f"about {', '.join(themes)}; never use stock textbook problems or their standard wording (a car or "
+                       f"trolley accelerating from rest, two independent events A and B, which part of a plant takes in "
+                       f"water, a ladder against a wall, a train leaving a station) -- every question has its own "
+                       f"situation, names and numbers")
+        return fill, {"subject": subj, "level": level, "exam_kind": ek, "style": EXAM_STYLE}, p, struct
     if kind == "ppt":
         ctx, dom = rng.choice(PPT_CONTEXTS), rng.choice(PPT_DOMAINS)
         p = {"slides": rng.randint(8, 13), "style": rng.choice(["chart- and table-heavy", "text-heavy", "mixed",
@@ -240,29 +278,46 @@ SEED_PREF = {"paper": "finepdfs", "report": "finepdfs", "lesson": "finepdfs", "e
              "feature": "fineweb2"}
 
 
-def job_list(out, lang, counts, seed):
+def job_list(out, lang, counts, seed, seeds_dir=None, lo=None):
     """Deterministic jobs for one language: (kind, idx, prompt, provenance). Job (kind, i) does not depend on the
     counts: its topic / structure / names come from its own rng, and seeds are dealt without replacement from a fixed
-    shuffled order of the preferred source, kind k of the m kinds sharing a source taking positions k, k + m, ..."""
+    shuffled order of the preferred source, kind k of the m kinds sharing a source taking positions k, k + m, ...
+    lo: {kind: first index} -- jobs below it are not built (the 2M waves' index ranges start in the thousands)"""
     L = LANGS[lang]
     ctx = dict(lname=L.name, native=L.native, countries=", ".join(L.countries))
-    seeds = [json.loads(x) for x in open(Path(out) / "seeds" / f"{lang}.jsonl", encoding="utf-8")]
+    sdir = Path(seeds_dir or Path(out) / "seeds")
+    seeds = [json.loads(x) for x in open(sdir / f"{lang}.jsonl", encoding="utf-8")]
+    # extra seeds are append-only: they serve only the positions past the end of the main list, so the seed of every
+    # job index that has already been generated stays the same when a language gets more seeds
+    extra = [json.loads(x) for x in open(sdir / "extra" / f"{lang}.jsonl", encoding="utf-8")] \
+        if (sdir / "extra" / f"{lang}.jsonl").exists() else []
     kinds = ("paper", "exam", "ppt", "report", "lesson", "feature")
-    by_src = {}
+    by_src, ext = {}, {}
     for src in ("finepdfs", "fineweb2"):
         by_src[src] = sorted((x for x in seeds if x["src"] == src), key=lambda x: str(x["id"]))
         random.Random(f"{seed}|{lang}|{src}").shuffle(by_src[src])
+        ext[src] = sorted((x for x in extra if x["src"] == src), key=lambda x: str(x["id"]))
+        random.Random(f"{seed}|{lang}|{src}|extra").shuffle(ext[src])
     eff = {k: SEED_PREF[k] if by_src[SEED_PREF[k]] else next(x for x in by_src if x != SEED_PREF[k]) for k in kinds}
     sharing = {src: [k for k in kinds if eff[k] == src] for src in by_src}
     jobs = []
     for kind in kinds:
         src = eff[kind]
         m, r = len(sharing[src]), sharing[src].index(kind)
-        for i in range(counts.get(kind, 0)):
+        for i in range((lo or {}).get(kind, 0), counts.get(kind, 0)):
             rng = random.Random(f"{seed}|{lang}|{kind}|{i}|v2")
             fill, topic, params, struct = topic_and_params(kind, rng)
             pos = r + m * i
-            sd = by_src[src][pos] if pos < len(by_src[src]) else {"id": None, "url": None, "text": "", "src": None}
+            k = pos - len(by_src[src])                 # past the main list: extra seeds of this source, then of the
+            other = "fineweb2" if src == "finepdfs" else "finepdfs"   # other source taken from its end
+            if k < 0:
+                sd = by_src[src][pos]
+            elif k < len(ext[src]):
+                sd = ext[src][k]
+            elif k - len(ext[src]) < len(ext[other]):
+                sd = ext[other][-1 - (k - len(ext[src]))]
+            else:
+                sd = {"id": None, "url": None, "text": "", "src": None}
             spam = bool(SPAM.search(f"{sd.get('url') or ''} {sd['text']}"))
             names = ", ".join(dict.fromkeys(C.person(lang, rng) for _ in range(8)))
             prompt = TEMPLATES[kind].format(seed="" if spam else sd["text"], **fill, **ctx)
@@ -367,6 +422,14 @@ def pid(lang, kind, obj):
     return hashlib.sha1(f"{lang}|{kind}|{body}".encode("utf-8")).hexdigest()[:12]
 
 
+def _json_lines(path):
+    for x in open(path, encoding="utf-8"):
+        try:
+            yield json.loads(x)
+        except ValueError:
+            continue
+
+
 def drop_seed(prompt):
     return re.sub(r"<<<.*?>>>", "<<<>>>", prompt, count=1, flags=re.S)
 
@@ -419,7 +482,7 @@ def work(out, lang, kind, idx, prompt, prov, key):
     if problems:
         raise ValueError(f"rejected after {ATTEMPTS} attempts: {problems}")
     obj.update(prov)
-    obj.update({"_idx": idx, "_lang": lang, "_model": meta.get("model"), "_usage": meta.get("usage"),
+    obj.update({"_idx": idx, "_lang": lang, "_model": meta.get("model"), "_route": meta.get("route"), "_usage": meta.get("usage"),
                 "_attempts": attempt + 1, "_time": time.strftime("%Y-%m-%dT%H:%M:%S"), "_pid": pid(lang, kind, obj)})
     if fixes:
         obj["_repairs"] = fixes
@@ -430,32 +493,54 @@ def work(out, lang, kind, idx, prompt, prov, key):
 
 
 def main():
+    global EXAM_STYLE
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", required=True)
     ap.add_argument("--langs", required=True)
     ap.add_argument("--counts", default="paper=44,exam=38,ppt=14,report=33,lesson=38,feature=42")
     ap.add_argument("--seed", type=int, default=1129)
-    ap.add_argument("--key", default="main")
+    ap.add_argument("--key", default="mid")
+    ap.add_argument("--first", type=int, default=0, help="skip job indices below this (one wave of a large library)")
+    ap.add_argument("--seeds", default=None, help="seed directory (default <out>/seeds)")
+    ap.add_argument("--sol-cap", type=int, default=48, help="requests in flight per Sol route in this process")
+    ap.add_argument("--ds-cap", type=int, default=64, help="requests in flight on the DeepSeek route in this process")
     ap.add_argument("--paper-model", default=None, help="override the paper model (e.g. the Sol id while DeepSeek is down)")
+    ap.add_argument("--paper-effort", default=None, help="paper reasoning effort: default / low (the default) / none")
+    ap.add_argument("--ranges", default=None, help="JSON {lang: {kind: [first, end]}}: per language and kind job index "
+                                                   "ranges (overrides --first / --counts; waves with carried-over packs)")
+    ap.add_argument("--exam-style", default=EXAM_STYLE, help="legacy (the pilot's exams), v2.4 (sampled syllabus units) or v2.3 (rejected)")
     ap.add_argument("--dry", action="store_true", help="print one prompt per kind and exit")
     a = ap.parse_args()
     if a.paper_model:
         MODEL["paper"] = (a.paper_model, "low" if "sol" in a.paper_model else None)
         CONC.setdefault(a.paper_model, 16)
         _sems.setdefault(a.paper_model, threading.Semaphore(CONC[a.paper_model]))
+    EXAM_STYLE = a.exam_style
+    if a.paper_effort:
+        MODEL["paper"] = (MODEL["paper"][0], None if a.paper_effort == "default" else a.paper_effort)
     for m, r in RPS.items():
         llm.set_rate(m, r)
+    llm.set_pool_cap("sol", a.sol_cap)
+    llm.set_pool_cap("deepseek", a.ds_cap)
+    CONC[SOL], CONC[DEEPSEEK] = a.sol_cap * len(llm.POOLS["sol"]), a.ds_cap * len(llm.POOLS["deepseek"])
+    for m in (SOL, DEEPSEEK):
+        _sems[m] = threading.Semaphore(CONC[m])
     counts = {k: int(v) for k, v in (x.split("=") for x in a.counts.split(","))}
+    ranges = json.loads(Path(a.ranges).read_text()) if a.ranges else None
     jobs = []
     for lang in a.langs.split(","):
+        if ranges is not None:
+            rg = ranges.get(lang) or {}
+            counts = {k: int(v[1]) for k, v in rg.items() if v[1] > v[0]}
+            lo = {k: int(v[0]) for k, v in rg.items()}
         (Path(a.out) / lang).mkdir(parents=True, exist_ok=True)
         done = set()
         for kind in counts:
             p = Path(a.out) / lang / f"{kind}.jsonl"
-            if p.exists():
-                done |= {(kind, json.loads(x)["_idx"]) for x in open(p, encoding="utf-8") if x.strip()}
-        for kind, i, prompt, prov in job_list(a.out, lang, counts, a.seed):
-            if (kind, i) not in done:
+            if p.exists():                   # a line cut by a killed writer is skipped (that pack is redone)
+                done |= {(kind, d["_idx"]) for d in _json_lines(p)}
+        for kind, i, prompt, prov in job_list(a.out, lang, counts, a.seed, a.seeds, lo if ranges is not None else None):
+            if i >= (lo.get(kind, 0) if ranges is not None else a.first) and (kind, i) not in done:
                 jobs.append((lang, kind, i, prompt, prov))
     if a.dry:
         seen = set()
@@ -467,8 +552,13 @@ def main():
     jobs.sort(key=lambda j: (j[2], j[1], j[0]))      # early items of every language / kind first
     print(f"jobs pending: {len(jobs)}", flush=True)
     ok = fail = 0
-    with ThreadPoolExecutor(sum(CONC.values())) as ex:
-        futs = {ex.submit(work, a.out, *j, a.key): j for j in jobs}
+    # one thread pool per model: in a shared pool, threads waiting for the Sol cap would starve the DeepSeek papers
+    by_model = {}
+    for j in jobs:
+        by_model.setdefault(MODEL[j[1]][0], []).append(j)
+    exs = {m: ThreadPoolExecutor(CONC.get(m, 16)) for m in by_model}
+    try:
+        futs = {exs[m].submit(work, a.out, *j, a.key): j for m, js in by_model.items() for j in js}
         for f in as_completed(futs):
             j = futs[f]
             try:
@@ -478,6 +568,9 @@ def main():
             except Exception as e:  # noqa: BLE001
                 fail += 1
                 print("FAIL", j[0], j[1], j[2], repr(e)[:300], flush=True)
+    finally:
+        for ex in exs.values():
+            ex.shutdown()
     print(f"GEN_PACKS_DONE ok={ok} fail={fail}", flush=True)
 
 

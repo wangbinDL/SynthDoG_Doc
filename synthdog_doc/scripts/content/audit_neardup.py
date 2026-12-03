@@ -45,7 +45,8 @@ def norm(t):
 SKIP_KEYS = {"url", "domain", "date", "src", "photo_topic", "layout", "format", "type", "kind", "chart", "figure_kind",
              "section", "kicker", "dateline", "is_news", "source_kind", "orig_title", "currency", "exchange", "rating",
              "sector", "report_type", "level", "subject", "author_role", "duration_minutes", "max_marks", "marks",
-             "marks_each", "has_figure", "photo_brief", "series_names", "x_label", "y_label", "unit", "doc_id"}
+             "marks_each", "has_figure", "photo_brief", "series_names", "x_label", "y_label", "unit", "doc_id",
+             "after_paragraph_hint"}   # placement hint of an equation / figure, never printed
 
 
 # conventional text of the genre that real documents of one kind share too (exam rubrics, financial line items,
