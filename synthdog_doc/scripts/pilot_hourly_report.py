@@ -15,7 +15,7 @@ from pathlib import Path
 from pilot_live_progress import ARMS, accepted, display_time, failed, latest_attempt, project_progress
 
 LOCAL = dt.timezone(dt.timedelta(hours=8))
-REPORT_VERSION = 7
+REPORT_VERSION = 8
 RECIPES = {
     'A_real_synth': ('A：真实五任务 + 合成整页', 5197824, 20304),
     'B_synth': ('B：仅合成整页', 204288, 798),
@@ -430,6 +430,126 @@ def atomic_write(path, text):
     temporary.replace(path)
 
 
+def aware_time(value):
+    stamp = dt.datetime.fromisoformat(value.replace('Z', '+00:00'))
+    if stamp.utcoffset() is None:
+        raise ValueError('timestamp lacks timezone')
+    return stamp
+
+
+def add_official_reference(root, report, now):
+    """Optionally report an external reference model, independently of the 18 pilot cells."""
+    registration = root / 'official_benchmark_watch.json'
+    if not registration.is_file():
+        return {}
+    evidence = {}
+
+    def load(path):
+        raw = path.read_bytes()
+        evidence[str(path)] = hashlib.sha256(raw).hexdigest()
+        return json.loads(raw)
+
+    def verify_terminal(folder, stage, product, identity):
+        terminal = load(folder / f'{stage}_terminal.json')
+        if (terminal['phase'] != 'Succeeded' or terminal['product_sha256'] != evidence[str(product)]
+                or any(not identity[k] or terminal[k] != identity[k] for k in ('name', 'uid', 'replica', 'replica_uid'))):
+            raise ValueError('reference terminal result belongs to a different attempt')
+
+    label = '参考模型 · 官方 OmniDocBench（另计）'
+    try:
+        reg = load(registration)
+        if not re.fullmatch(r'[A-Za-z0-9_-]+', reg['directory']):
+            raise ValueError('invalid reference directory')
+        folder = root / reg['directory']
+        contract = load(folder / 'contract.json')
+        pin = evidence[str(folder / 'contract.json')]
+        identity = folder / 'infer_identity.json'
+        infer_identity = load(identity)
+        if (pin != reg['contract_sha256'] or contract['model'] != reg['model']
+                or contract['pages'] != 1651 or evidence[str(identity)] != reg['infer_identity_sha256']):
+            raise ValueError('different reference contract')
+        label = f"参考模型 · {reg['display']} 官方 OmniDocBench（另计）"
+        exits = set()
+        for stage in ('infer', 'score'):
+            for kind in ('client', 'business'):
+                path = folder / f'{stage}.{kind}_exit'
+                if not path.exists():
+                    continue
+                raw = path.read_bytes()
+                evidence[str(path)] = hashlib.sha256(raw).hexdigest()
+                if raw != b'0\n':
+                    report['remaining'].append([label, '当前尝试未成功；保留已有结果，等待核查', '待定'])
+                    return evidence
+                exits.add((stage, kind))
+        observation = load(folder / 'inference_progress.json')
+        n = observation['processed']
+        counts = observation['status_counts']
+        when = aware_time(observation['observed_at'])
+        lag = (now - when).total_seconds()
+        if (observation['contract_sha256'] != pin or observation['model'] != reg['model']
+                or not reg['infer_worker_host'] or observation['worker_host'] != reg['infer_worker_host']
+                or when < aware_time(reg['infer_started_at'])
+                or observation['expected'] != 1651 or type(n) is not int or not 0 <= n <= 1651
+                or not isinstance(counts, dict) or not counts.keys() <= {'ok', 'empty', 'truncated', 'refused', 'error'}
+                or any(type(v) is not int or v < 0 for v in counts.values())
+                or sum(counts.values()) != n or lag < -60):
+            raise ValueError('unverified reference progress')
+        full = observation['phase'] == 'full_inference_complete' and n == 1651
+        published = folder / 'published.json'
+        if published.exists():
+            if not full or len(exits) != 4:
+                raise ValueError('published score has no current successful attempt')
+            source = folder / 'inference_complete.json'
+            raw = load(source)
+            verify_terminal(folder, 'infer', source, infer_identity)
+            receipt = load(published)
+            score_path = folder / 'score_complete.json'
+            score = load(score_path)
+            verify_terminal(folder, 'score', score_path, load(folder / 'score_identity.json'))
+            table = load(root.parent / 'bench/runs/official1651/report.json')
+            row = table['models'][reg['model']]
+            values = score['models']
+            digest = evidence[str(score_path)]
+            if (any(raw.get(k) != v for k, v in observation.items())
+                    or not re.fullmatch(r'[a-f0-9]{64}', raw['raw_sha256']) or score['raw_sha256'] != raw['raw_sha256']
+                    or receipt['status'] != 'verified_published' or receipt['http_status'] != 200
+                    or score['status'] != 'verified' or score['contract_sha256'] != pin
+                    or score['gt_sha256'] != contract['gt_sha256'] or table['provenance']['gt_sha256'] != score['gt_sha256']
+                    or receipt['summary_sha256'] != digest or row['verification']['sha256'] != digest
+                    or not isinstance(values, list) or len(values) != 1 or not isinstance(values[0], dict)
+                    or any(row.get(k) != v for k, v in values[0].items())
+                    or values[0]['status'] != 'score_verified' or values[0]['name'] != reg['model']
+                    or values[0]['pages'] != 1651 or type(values[0]['healthy']) is not bool
+                    or type(values[0]['overall']) not in (int, float) or not 0 <= values[0]['overall'] <= 100):
+                raise ValueError('reference score not bound to publication')
+            cells = receipt['cells']
+            shown = f"{row['overall']:.2f}" + ('' if row['healthy'] else ' †')
+            if not isinstance(cells, list) or len(cells) != 5 or cells[0] != reg['display'] or cells[2] != shown:
+                raise ValueError('public official result differs from the verified score')
+            mark = '' if row['healthy'] else ' †（评分回退或降级）'
+            report['completed'].append([label, f"1,651 页综合分 {row['overall']:.2f}{mark}，已发布"])
+            return evidence
+        stamp = display_time(when.isoformat())
+        if observation['phase'] in ('service_error_stopped', 'canary_not_qualified'):
+            report['remaining'].append([label, f'{stamp}预测停止，已记录 {n:,} 页；等待核查', '待定'])
+            return evidence
+        elif full:
+            desc = '1,651 页已返回，评分尚未核验发布'
+        elif observation['phase'] in ('preflight_passed', 'canary_passed', 'predicting'):
+            desc = (f"{stamp}已记录 {n:,} / 1,651 页；正常 {counts.get('ok', 0):,}，"
+                    f"截断 {counts.get('truncated', 0):,}，失败、空或拒答 {n - counts.get('ok', 0) - counts.get('truncated', 0):,}")
+            if lag > 900:
+                report['remaining'].append([label, desc + '；记录超过 15 分钟，当前进度待核对', '待定'])
+                return evidence
+        else:
+            raise ValueError('unknown reference phase')
+        report['running'] = [r for r in report['running'] if r[0] != '无']
+        report['running'].append([label, desc, '网关耗时及评分排队另计'])
+    except (OSError, TypeError, ValueError, KeyError, AttributeError):
+        report['remaining'].append([label, '未取得一致的进度或评分记录', '待定'])
+    return evidence
+
+
 def publish(root, out, now=None, lookup_missing=None):
     now = now or dt.datetime.now(dt.timezone.utc)
     if now.tzinfo is None:
@@ -440,12 +560,16 @@ def publish(root, out, now=None, lookup_missing=None):
         receipt = root / 'hourly_report.latest.json'
         last = json.loads(receipt.read_text()) if receipt.exists() else None
         if last:
-            age = (now - dt.datetime.fromisoformat(last['generated_at'])).total_seconds()
+            previous = aware_time(last['generated_at'])
+            age = (now - previous).total_seconds()
             if age < 0:
                 raise ValueError('hourly report time moved backwards')
-            if (age < 3600 and last.get('report_version') == REPORT_VERSION and
+            # The publisher checks every few minutes. Starting each hour from the last actual
+            # write lets this delay accumulate until an entire clock hour has no snapshot.
+            next_hour = previous.astimezone(LOCAL).replace(minute=0, second=0, microsecond=0) + dt.timedelta(hours=1)
+            if (now < next_hour and last.get('report_version') == REPORT_VERSION and
                     (out / last['file']).exists() and (out / 'latest.html').exists()):
-                return {'status': 'not_due', 'next_after_seconds': math.ceil(3600 - age)}
+                return {'status': 'not_due', 'next_after_seconds': math.ceil((next_hour - now).total_seconds())}
         source_paths = [root / 'pilot_watch.latest.json', root.parent / 'portal_src/pilot_qwen35.json']
         raw = [p.read_bytes() for p in source_paths]
         snapshot, pilot = (json.loads(x) for x in raw)
@@ -480,6 +604,7 @@ def publish(root, out, now=None, lookup_missing=None):
                 acceptance_hashes[letter] = digest
         history = recorded_acceptances(snapshot, json.loads(config_raw), root / 'terminal_ledger_v1')
         report = make_report(snapshot, pilot, logs, now, acceptance_receipts, history)
+        reference_evidence = add_official_reference(root, report, now)
         if terminal_evidence:
             report['notes'].append('平台已回收的历史任务，按同一任务的已保存成功记录、退出码和产物摘要核验；不改变训练或评测放行条件。')
         file = now.astimezone(LOCAL).strftime('%Y%m%dT%H%M%S') + f'-v{REPORT_VERSION}.html'
@@ -496,7 +621,7 @@ def publish(root, out, now=None, lookup_missing=None):
                   'html_sha256': hashlib.sha256(page.encode()).hexdigest(),
                   'source_sha256': {str(p): hashlib.sha256(b).hexdigest() for p, b in zip(source_paths, raw)},
                   'watch_config_sha256': hashlib.sha256(config_raw).hexdigest(),
-                  'retained_terminal_evidence': terminal_evidence,
+                  'retained_terminal_evidence': terminal_evidence, 'official_reference_evidence': reference_evidence,
                   'recorded_acceptance_evidence': history,
                   'acceptance_sha256': acceptance_hashes,
                   'log_evidence': {k: {f: v[f] for f in ('mtime', 'tail_sha256', 'bytes_read') if f in v}

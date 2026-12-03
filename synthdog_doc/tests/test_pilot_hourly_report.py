@@ -10,6 +10,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 from pilot_hourly_report import (  # noqa: E402
+    add_official_reference,
     lookup_missing_job,
     make_report,
     publish,
@@ -135,6 +136,140 @@ def test_hourly_archive_is_idempotent_and_preserves_history(tmp_path):
     assert first['file'] in (out / later['file']).read_text()
     assert len(list(out.glob('20*.html'))) == 2
     assert json.loads((root / 'hourly_report.latest.json').read_text())['stale'] is True
+
+
+def test_late_writes_dont_skip_a_clock_hour_or_backfill_missing_hours(tmp_path):
+    root, out = tmp_path / 'run', tmp_path / 'public'
+    root.mkdir()
+    (tmp_path / 'portal_src').mkdir()
+    (tmp_path / 'portal_src/pilot_qwen35.json').write_text('{}')
+    (root / 'pilot_watch.latest.json').write_text(json.dumps(snapshot()))
+    late = NOW + dt.timedelta(minutes=58)
+    first = publish(root, out, late)
+    previous = root / 'hourly_report.latest.json'
+    stamped = json.loads(previous.read_bytes())
+    stamped['generated_at'] = late.astimezone(dt.timezone.utc).isoformat().replace('+00:00', 'Z')
+    previous.write_text(json.dumps(stamped))
+    assert publish(root, out, late + dt.timedelta(minutes=1))['status'] == 'not_due'
+    second = publish(root, out, late + dt.timedelta(minutes=4))
+    third = publish(root, out, late + dt.timedelta(hours=4))
+    assert len(list(out.glob('20*.html'))) == 3
+    assert first['file'] in (out / second['file']).read_text()
+    assert second['file'] in (out / third['file']).read_text()
+
+
+@pytest.fixture
+def reference(tmp_path):
+    root = tmp_path / 'pilot'
+    folder = root / 'ref1'
+    folder.mkdir(parents=True)
+    def put(path, value):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(value))
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    pin = put(folder/'contract.json', {'model': 'm', 'pages': 1651, 'gt_sha256': 'gt'})
+    ident = put(folder/'infer_identity.json', {'name': 'infer-job', 'uid': 'infer-uid',
+                                               'replica': 'replica-0', 'replica_uid': 'replica-uid'})
+    put(root/'official_benchmark_watch.json', {'directory': 'ref1', 'model': 'm', 'display': 'Reference',
+                                               'contract_sha256': pin, 'infer_identity_sha256': ident,
+                                               'infer_worker_host': 'cpu-worker', 'infer_started_at': NOW.isoformat()})
+    obs = {'processed': 80, 'expected': 1651, 'model': 'm', 'contract_sha256': pin,
+           'status_counts': {'ok': 79, 'truncated': 1}, 'phase': 'predicting', 'worker_host': 'cpu-worker',
+           'observed_at': NOW.isoformat().replace('+00:00', 'Z')}
+    put(folder/'inference_progress.json', obs)
+    return root, folder, obs, put
+
+
+def test_reference_progress_is_separate_and_stale_rows_are_dated(reference):
+    root, _, _, _ = reference
+    report = make_report(snapshot(), {}, {}, NOW)
+    count = report['verified_finetuned_scores']
+    assert add_official_reference(root, report, NOW)
+    assert any('80 / 1,651' in r[1] and '正常 79，截断 1' in r[1] for r in report['running'])
+    assert report['verified_finetuned_scores'] == count
+    stale = make_report(snapshot(), {}, {}, NOW)
+    add_official_reference(root, stale, NOW + dt.timedelta(minutes=20))
+    assert not any('参考模型' in r[0] for r in stale['running'])
+    assert any('80 / 1,651' in r[1] and '超过 15 分钟' in r[1] for r in stale['remaining'])
+
+
+@pytest.mark.parametrize('damage', ['count', 'failure', 'registration', 'stopped', 'unknown_count',
+                                    'old_worker', 'no_timezone', 'wrong_published_score'])
+def test_unverified_reference_cannot_add_a_score(reference, damage):
+    root, folder, obs, put = reference
+    if damage == 'count':
+        put(folder/'inference_progress.json', {**obs, 'processed': 1651})
+    elif damage == 'failure':
+        (folder/'infer.client_exit').write_text('1\n')
+    elif damage == 'registration':
+        p = root/'official_benchmark_watch.json'
+        put(p, {**json.loads(p.read_bytes()), 'directory': '../unrelated'})
+    elif damage == 'stopped':
+        put(folder/'inference_progress.json', {**obs, 'phase': 'service_error_stopped'})
+    elif damage == 'unknown_count':
+        put(folder/'inference_progress.json', {**obs, 'status_counts': {'unknown': 80}})
+    elif damage == 'old_worker':
+        put(folder/'inference_progress.json', {**obs, 'worker_host': 'prior-worker'})
+    elif damage == 'no_timezone':
+        put(folder/'inference_progress.json', {**obs, 'observed_at': '2026-11-29T14:00:00'})
+    else:
+        put(folder/'published.json', {'status': 'verified_published', 'summary_sha256': 'wrong'})
+    report = make_report(snapshot(), {}, {}, NOW)
+    add_official_reference(root, report, NOW)
+    assert not any('参考模型' in r[0] for r in report['completed'] + report['running'])
+    assert any('参考模型' in r[0] for r in report['remaining'])
+
+
+@pytest.mark.parametrize('mismatch', ['score', 'healthy', 'web_cell', 'new_job', 'old_terminal',
+                                      'new_score_job', 'failed_after_publication', 'different_raw_output'])
+def test_reference_score_requires_the_same_published_receipt(reference, mismatch):
+    root, folder, obs, put = reference
+    v = {'name': 'm', 'status': 'score_verified', 'overall': 88.237, 'pages': 1651, 'healthy': False}
+    final = {**obs, 'processed': 1651, 'status_counts': {'ok': 1651}, 'phase': 'full_inference_complete'}
+    raw_sha = 'a' * 64
+    put(folder/'inference_progress.json', final)
+    raw_receipt = put(folder/'inference_complete.json', {**final, 'raw_sha256': raw_sha})
+    score = {'status': 'verified', 'contract_sha256': obs['contract_sha256'], 'raw_sha256': raw_sha,
+             'gt_sha256': 'gt', 'models': [v]}
+    digest = put(folder/'score_complete.json', score)
+    put(folder/'score_identity.json', {'name': 'score-job', 'uid': 'score-uid',
+                                        'replica': 'score-0', 'replica_uid': 'score-replica-uid'})
+    for stage, prod in [('infer', raw_receipt), ('score', digest)]:
+        ident = json.loads((folder/f'{stage}_identity.json').read_bytes())
+        put(folder/f'{stage}_terminal.json', {**ident, 'phase': 'Succeeded', 'product_sha256': prod})
+        for kind in ('business', 'client'):
+            (folder/f'{stage}.{kind}_exit').write_bytes(b'0\n')
+    receipt = {'status': 'verified_published', 'http_status': 200, 'summary_sha256': digest,
+               'cells': ['Reference', 'OCR', '88.24 †', '72.00', '71.00']}
+    put(folder/'published.json', receipt)
+    table = root.parent/'bench/runs/official1651/report.json'
+    put(table, {'provenance': {'gt_sha256': 'gt'}, 'models': {'m': {**v, 'verification': {'sha256': digest}}}})
+    report = make_report(snapshot(), {}, {}, NOW)
+    add_official_reference(root, report, NOW)
+    assert any('88.24 †' in r[1] for r in report['completed'])
+    assert report['verified_finetuned_scores'] == 0
+    changed = json.loads(table.read_bytes())
+    if mismatch == 'score':
+        changed['models']['m']['overall'] = 90
+    elif mismatch == 'healthy':
+        changed['models']['m']['healthy'] = True
+    elif mismatch == 'web_cell':
+        put(folder/'published.json', {**receipt, 'cells': ['Reference', 'OCR', '88.24', '72.00', '71.00']})
+    elif mismatch in ('new_job', 'new_score_job', 'old_terminal'):
+        name = {'new_job': 'infer_identity', 'new_score_job': 'score_identity', 'old_terminal': 'infer_terminal'}[mismatch]
+        path = folder / (name + '.json')
+        put(path, {**json.loads(path.read_bytes()), 'uid': 'other-uid'})
+    elif mismatch == 'failed_after_publication':
+        (folder/'score.business_exit').write_bytes(b'1\n')
+    elif mismatch == 'different_raw_output':
+        # All inference-side records agree on new predictions, but the score still used the old ones.
+        new_digest = put(folder/'inference_complete.json', {**final, 'raw_sha256': 'b' * 64})
+        path = folder/'infer_terminal.json'
+        put(path, {**json.loads(path.read_bytes()), 'product_sha256': new_digest})
+    put(table, changed)
+    fresh = make_report(snapshot(), {}, {}, NOW)
+    add_official_reference(root, fresh, NOW)
+    assert not any('参考模型' in r[0] for r in fresh['completed'])
 
 
 def test_public_page_escapes_data_and_uses_light_utf8():
