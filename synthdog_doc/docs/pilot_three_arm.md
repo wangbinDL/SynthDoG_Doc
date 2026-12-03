@@ -24,11 +24,11 @@
 [同一权重两种预测的生成量对照](pilot_stage_work_20261204.md)列出原模型、B、C 在三套评测上的实际输入条数、输出 token 和得分。C 在真实集直出为 85.18，预测框拼页为 82.76；后者生成的 token 是前者的 2.27 倍。
 [二阶段到底找对了多少标注区域](pilot_crop_recall_20261204.md)单列已有预测的裁块定位召回率，分别列出正文、行间公式和表格；它与端到端识别分数分开。
 C 的训练消费与最终权重验收另见[C 训练验收快照](pilot_arm_c_acceptance_20261202.md)。
-截至 2026-12-04 04:37（北京时间），微调评分完成 **12/18**：B/C 各六项，A 仍在训练。原模型六项基线另计。后续结果见[三套评测的同配置对照表](https://mmdata-wb.iap.platform.shaipower.com/docintel/synthdog-doc/benchmark.html#pilot-compare)，可直接下载 CSV。
+截至 2026-12-04 05:50（北京时间），微调评分完成 **12/18**：B/C 各六项，A 在 16 张 H800 上训练，已到 13,176 / 20,304 步。原模型六项基线另计。后续结果见[三套评测的同配置对照表](https://mmdata-wb.iap.platform.shaipower.com/docintel/synthdog-doc/benchmark.html#pilot-compare)，可直接下载 CSV。
 
 [相对 16K 原模型的分差与配对区间](https://mmdata-wb.iap.platform.shaipower.com/docintel/synthdog-doc/benchmark.html#pilot-vs-original)可用于查看微调收益。多语言真实集的一阶段整页直出，B 比原模型高 3.60 分（95% 区间 +0.88～+6.30），C 高 3.89 分（+1.33～+6.40）。这两项都只反映本次评测样本的不确定性。判断 C 与 B 的差别要看[两组直接配对](https://mmdata-wb.iap.platform.shaipower.com/docintel/synthdog-doc/benchmark.html#pilot-cross-arm)：同一项 C−B 为 +0.29 分（−1.79～+2.44），目前分不出胜负。
 
-A 的 16 卡重训在[第 12,500 步的输入核验](pilot_a16_prefix_12500_20261204.md)中已见到 **125,445 / 204,276 张不同合成页**（61.41%）。合成整页占同期 3,200,000 次实际读取的 3.92%、监督输出 token 的 8.95%；相较[第 12,241 步的实读记录](pilot_a16_prefix_12000_20261204.md#后续实读第-12241-步)，多见到 2,596 张。[小时快照](https://mmdata-wb.iap.platform.shaipower.com/docintel/synthdog-doc/pilot-progress/latest.html)分别给出当前训练步数与已核验用量所对应的步数。
+A 的训练用量已逐条核到第 **13,000** 步：实际见过 **130,492 / 204,276 张不同合成页（63.88%）**，比[第 12,500 步](pilot_a16_prefix_12500_20261204.md)多 5,047 张。同期 3,328,000 次训练读取中，合成整页为 130,495 次（3.92%）；监督输出 token 为 139,242,373 / 1,555,138,136（8.95%）。训练步数在继续增加，已读页数只报到核验步。[最新小时快照](https://mmdata-wb.iap.platform.shaipower.com/docintel/synthdog-doc/pilot-progress/latest.html)分列两者；[按 20 种语言及 9 类文档拆分的第 13,000 步明细](pilot_a16_prefix_13000_cells.csv)保留这次观测。
 
 2026-12-02（UTC+8）本轮记录汇总：A 训练采样于 12:58:45，C−B 配对任务已于 12:43:30 成功结束。
 

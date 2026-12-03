@@ -29,3 +29,13 @@ were blank after Markdown cleanup. In the original local-model score inputs,
 this count was zero for Qwen3.5-4B and MinerU2.5-Pro. PaddleOCR-VL-1.6 supplied Markdown
 directly, so the cleaning count does not apply. Its two empty predictions are included
 in the separate empty/failed column and the 1,651 scored pages.
+
+Once an A input-count worker has exited successfully, run
+`python3 synthdog_doc/scripts/pilot_promote_exposure.py --root <pilot-root> --folder <verified-milestone>`
+to preview the exact count for both the benchmark and the hourly reports; add
+`--apply --wait-seconds 280` to register it for their next refresh. This uses only the local,
+independently read-back counts. It checks that each result extends the previously registered
+training attempt and prefix, updates only the count and its evidence reference under the
+publishers' locks, and preserves historical hourly archives. Repeating a registered
+milestone leaves the metadata unchanged. A publication failure is separate from a successful
+training-data audit.
