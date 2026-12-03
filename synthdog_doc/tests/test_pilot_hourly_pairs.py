@@ -37,7 +37,7 @@ def state(tmp_path):
         pilot['runs'].append({'arm': name, 'stages': stages})
         for split, (ds, n) in SPLITS.items():
             path = root / 'eval' / arm / f'scores-{ds}.verified.json'
-            results = {s: {'status': 'verified', 'pages': n, 'stage': s, 'overall': 0.0, 'setting_id': s,
+            results = {s: {'status': 'verified', 'pages': n, 'stage': s, 'overall': 0.0, 'healthy': True, 'setting_id': s,
                            'ruler_id': 'ruler', 'gt_sha256': ds, 'dataset_sha256': split,
                            'subject': subjects[arm]} for s in STAGES}
             pins[str(path)] = put(path, {'status': 'verified', 'dataset': ds, 'label': arm, 'results': results})
@@ -103,6 +103,31 @@ def test_publish_c_minus_b_only_and_keep_a_pairs_visible_in_both_formats(state):
         done, rest = body.split('进行中', 1)
         assert '12 / 18' in done and '6 / 18' in done and 'C − B 配对比较' in done
         assert 'A − B 配对比较' in rest and 'A − C 配对比较' in rest
+
+
+def test_hourly_numbers_keep_order_missing_zero_and_fallback_in_both_formats(state):
+    root, pilot, publication, _, run = state
+    pilot['runs'][0]['stages'] = {}
+    # A nonzero in only the second prediction on the real set exposes swapped axes.
+    path = root / 'eval/arm-c-v2/scores-real.verified.json'
+    raw = json.loads(path.read_bytes())
+    raw['results']['two_stage'].update(overall=82.756996, healthy=False)
+    pin = publication['receipts'][str(path)] = put(path, raw)
+    for stage in STAGES:
+        pilot['runs'][2]['stages'][stage]['results']['real1883'].update(
+            raw['results'][stage], receipt_sha256=pin)
+    for body in render(run()):
+        assert '整页直出 / 预测布局后逐块识别' in body
+        assert '原模型 — / —；A — / —；B 0.00 / 0.00；C 0.00 / 82.76†' in body
+        assert body.count('82.76†') == 1
+        assert '多语言真实（1,883 页）' in body
+    # A string/number/truthy flag or a mismatched boolean cannot remove the dagger.
+    for flag in (True, 0, None, 'false'):
+        pilot['runs'][2]['stages']['two_stage']['results']['real1883']['healthy'] = flag
+        report = run()
+        assert report['verified_finetuned_scores'] == 11
+        assert 'C 0.00 / —' in dict(report['score_rows'])['多语言真实（1,883 页）']
+        assert all('82.76' not in body for body in render(report))
 
 
 @pytest.mark.parametrize('issue', ['duplicate_stage', 'wrong_direction', 'missing_cell', 'wrong_checkpoint', 'stale_pin',

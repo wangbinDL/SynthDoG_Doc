@@ -13,11 +13,11 @@ import subprocess
 from pathlib import Path
 
 from pilot_hourly_pairs import ARMS as PAIR_ARMS
-from pilot_hourly_pairs import add_recipe_comparisons, audit_scores
+from pilot_hourly_pairs import SPLITS, STAGES, add_recipe_comparisons, audit_scores
 from pilot_live_progress import ARMS, accepted, display_time, failed, latest_attempt, project_progress
 
 LOCAL = dt.timezone(dt.timedelta(hours=8))
-REPORT_VERSION = 11
+REPORT_VERSION = 12
 RECIPES = {
     'A_real_synth': ('A：真实五任务 + 合成整页', 5197824, 20304),
     'B_synth': ('B：仅合成整页', 204288, 798),
@@ -295,6 +295,27 @@ def recorded_acceptances(snapshot, config, ledger):
     return evidence
 
 
+def published_score_rows(scores):
+    """Show only values bound by audit_scores to the publication and its original score files."""
+    rows = []
+    titles = {'official1651': '原始 OmniDocBench', 'synthetic1980': '多语言合成', 'real1883': '多语言真实'}
+    for split, (_, pages) in SPLITS.items():
+        groups, measured = [], False
+        for group, label in (('original', '原模型'), ('A', 'A'), ('B', 'B'), ('C', 'C')):
+            pair = []
+            for stage in STAGES:
+                cell = scores.get(group, {}).get((stage, split))
+                if cell is None:
+                    pair.append('—')
+                else:
+                    pair.append(f"{cell['overall']:.2f}" + ('' if cell['healthy'] else '†'))
+                    measured = True
+            groups.append(label + ' ' + ' / '.join(pair))
+        if measured:
+            rows.append([f'{titles[split]}（{pages:,} 页）', '；'.join(groups)])
+    return rows
+
+
 def make_report(snapshot, pilot, logs, now, acceptance_receipts=None, history_evidence=None, score_audit=None):
     acceptance_receipts = acceptance_receipts or {}
     history_evidence = history_evidence or {}
@@ -383,6 +404,7 @@ def make_report(snapshot, pilot, logs, now, acceptance_receipts=None, history_ev
             'observed_at': progress['observed_at'], 'stale': progress['stale'],
             'verified_finetuned_scores': score_count,
             'completed': completed, 'running': running, 'remaining': remaining,
+            'score_rows': published_score_rows(score_audit['scores']) if score_audit else [],
             'rate_windows': windows,
             'notes': [
                 '这是定时保存的观测快照；当前状态请看评测主页的最新观测时间。',
@@ -393,7 +415,8 @@ def make_report(snapshot, pilot, logs, now, acceptance_receipts=None, history_ev
 
 
 def render(report, previous=None):
-    sections = [('已完成', ['任务', '结果'], report['completed']),
+    score_rows = report.get('score_rows', [])
+    sections = [('已完成', ['任务', '结果'], report['completed'] + score_rows),
                 ('进行中', ['任务', '当前进度', '预计完成时间'], report['running']),
                 ('剩余', ['任务', '前置条件', '预计耗时'], report['remaining'])]
     title = 'Qwen3.5-4B 试点小时进度'
@@ -403,6 +426,9 @@ def render(report, previous=None):
         intro += f" 配方之间的配对比较另计，已核验 {report['verified_recipe_comparisons']} / 18 项。"
     if report['stale']:
         intro += ' 状态观测已过期，以下保留上次观测，不作当前运行判断。'
+    if score_rows:
+        intro += (' 分数依次为整页直出 / 预测布局后逐块识别，同配置原模型单列。'
+                  '— 表示该项尚无可核验分数，† 表示评分有匹配回退或指标降级。')
     body = '<h1>' + title + '</h1><p>' + html.escape(intro) + '</p>'
     body += '<p><a href="../benchmark.html#pilot-compare">返回评测主页</a>'
     if previous:

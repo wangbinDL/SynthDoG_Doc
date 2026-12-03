@@ -93,6 +93,8 @@ def audit_scores(root, pilot, generated):
                     public, saved = cells[stage, split], batch['results'][stage]
                     require(public['receipt_sha256'] == pins[str(path)]
                             and public['checkpoint_sha256'] == saved['subject']['sha256']
+                            and type(saved['overall']) in (int, float)
+                            and type(saved['healthy']) is bool and public['healthy'] is saved['healthy']
                             and all(public[k] == saved[k] for k in (*IDENTITY, 'status', 'stage', 'pages', 'overall')))
                 except INVALID:
                     continue
