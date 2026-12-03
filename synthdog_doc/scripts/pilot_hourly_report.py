@@ -17,7 +17,7 @@ from pilot_hourly_pairs import SPLITS, STAGES, add_recipe_comparisons, audit_sco
 from pilot_live_progress import ARMS, accepted, display_time, failed, latest_attempt, project_progress
 
 LOCAL = dt.timezone(dt.timedelta(hours=8))
-REPORT_VERSION = 12
+REPORT_VERSION = 13
 RECIPES = {
     'A_real_synth': ('A：真实五任务 + 合成整页', 5197824, 20304),
     'B_synth': ('B：仅合成整页', 204288, 798),
@@ -187,7 +187,7 @@ def read_log(path):
     try:
         with path.open('rb') as stream:
             stat = os.fstat(stream.fileno())
-            start = max(0, stat.st_size - 524288)
+            start = max(0, stat.st_size - 4 * 1024 * 1024)
             stream.seek(start)
             raw = stream.read(stat.st_size - start)
         return {'text': raw.decode(errors='replace'), 'mtime': stat.st_mtime,
@@ -197,34 +197,37 @@ def read_log(path):
 
 
 def speed_window(log, steps, now):
-    """Use exactly the watcher's step and 20 preceding consecutive log records."""
+    """Measure wall time through the observed step, including any saves in the window."""
     if not log or not -60 <= now.timestamp() - log['mtime'] <= 300:
         return None
     end, total = steps
-    if end < 21 or end == total:
+    if not 20 < end < total:
         return None
-    records = {}
+    span = 2000 if end > 2000 else 20
+    first = end - span
+    records = []
     for line in log['text'].replace('\r', '\n').splitlines():
         if not line.startswith("{'loss':"):
             continue
         try:
             row = ast.literal_eval(line)
             step, budget = map(int, row['global_step/max_steps'].split('/'))
+            if not first <= step <= end:
+                continue
             elapsed = elapsed_seconds(row['elapsed_time'])
             finite = all(math.isfinite(float(row[k])) for k in ('loss', 'grad_norm'))
         except (ValueError, KeyError, TypeError, SyntaxError):
             continue
-        if budget == total and elapsed is not None:
-            records[step] = (elapsed, finite)
-    window = [records.get(step) for step in range(end - 20, end + 1)]
-    if any(row is None or not row[1] for row in window):
+        if (budget != total or step != first + len(records) or not finite or elapsed is None
+                or (records and elapsed <= records[-1])):
+            return None
+        records.append(elapsed)
+    if len(records) != span + 1:
         return None
-    if any(b[0] <= a[0] for a, b in zip(window, window[1:])):
-        return None
-    duration = window[-1][0] - window[0][0]
-    return {'first_step': end - 20, 'last_step': end, 'elapsed_seconds': duration,
-            'seconds_per_step': duration / 20,
-            'remaining_compute_seconds': (total - end) * duration / 20}
+    duration = records[-1] - records[0]
+    return {'first_step': first, 'last_step': end, 'elapsed_seconds': duration,
+            'seconds_per_step': duration / span,
+            'remaining_compute_seconds': (total - end) * duration / span}
 
 
 def receipt_matches_training(train, receipt, arm):
@@ -378,10 +381,13 @@ def make_report(snapshot, pilot, logs, now, acceptance_receipts=None, history_ev
                 steps and steps[1] == budget):
             rate = speed_window(logs.get(letter), steps, now)
             if rate:
-                windows[letter] = rate
+                observed = aware_time(snapshot['observed_at'])
+                finish = (observed + dt.timedelta(seconds=rate['remaining_compute_seconds'])).astimezone(LOCAL)
+                windows[letter] = dict(rate, projected_training_finish=finish.isoformat(timespec='minutes'))
                 hours = rate['remaining_compute_seconds'] / 3600
-                eta = (f"按最近20步计时推算约 {hours:.1f} 小时；{rate['seconds_per_step']:.2f} 秒/步；"
-                       '窗口可能含保存停顿，未另计后续保存、验收、排队与评测')
+                span = rate['last_step'] - rate['first_step']
+                eta = (f"约 {finish:%m-%d %H:%M}（北京时间）走完训练，距观测约 {hours:.1f} 小时；"
+                       f"最近 {span:,} 步平均 {rate['seconds_per_step']:.2f} 秒/步")
             status += f'（{steps[0] / budget:.1%}）'
         count = model_scores.get(arm, 0)
         if count:
@@ -408,7 +414,7 @@ def make_report(snapshot, pilot, logs, now, acceptance_receipts=None, history_ev
             'rate_windows': windows,
             'notes': [
                 '这是定时保存的观测快照；当前状态请看评测主页的最新观测时间。',
-                '时间估计只按本组最近20个连续训练步计算；窗口可能含存点开销，后续开销及排队时间未知。',
+                '预计时间只到训练步数走完，按本组连续训练日志推算，含窗口内实际发生的保存耗时；最终保存、验收、排队和评测另计。',
                 '训练步数、最终模型验收和评测分数分别记录；训练损失不代表评测增益。',
                 '本轮是单种子、不同训练量的数据配方比较；只和同配置的原模型基线比较。',
             ]}
@@ -758,7 +764,7 @@ def publish(root, out, now=None, lookup_missing=None):
         logs, acceptance_receipts, acceptance_hashes = {}, {}, {}
         for letter in ARMS.values():
             train = latest_attempt(snapshot['tasks'], 'train_arm_' + letter)
-            if train.get('run_dir'):
+            if train.get('run_dir') and (train.get('platform') or {}).get('phase') == 'Running':
                 logs[letter] = read_log(Path(train['run_dir']) / 'train.rank0.log')
             acceptance = latest_attempt(snapshot['tasks'], 'accept_arm_' + letter)
             path = acceptance.get('completion_path')

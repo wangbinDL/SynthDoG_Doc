@@ -50,6 +50,42 @@ def test_rate_uses_observed_step_not_newer_log_lines():
     assert value['remaining_compute_seconds'] == 7767 * 30
 
 
+@pytest.fixture(scope='module')
+def long_training_rows():
+    # Four 60-second saves in the window, plus later records which the watch has not observed.
+    return [str({'loss': '0.1', 'grad_norm': '1', 'global_step/max_steps': f'{n}/7817',
+                 'elapsed_time': f'{n * 18 + n // 500 * 60}s'}) for n in range(100, 2105)]
+
+
+def test_finish_estimate_includes_saves_and_uses_the_observation_time(long_training_rows):
+    s = snapshot(age=240)
+    s['tasks']['train_arm_c']['training_steps'][0] = 2100
+    report = make_report(s, {}, {'c': {'text': '\n'.join(long_training_rows), 'mtime': NOW.timestamp()}}, NOW)
+    rate = report['rate_windows']['c']
+    assert (rate['first_step'], rate['last_step'], rate['seconds_per_step']) == (100, 2100, 18.12)
+    # Use the stored observation, not the later time the HTML was generated.
+    finish = dt.datetime.fromisoformat(s['observed_at']) + dt.timedelta(seconds=(7817 - 2100) * 18.12)
+    local = finish.astimezone(dt.timezone(dt.timedelta(hours=8)))
+    assert rate['projected_training_finish'] == local.isoformat(timespec='minutes')
+    assert f'{local:%m-%d %H:%M}（北京时间）' in report['running'][2][2]
+
+
+@pytest.mark.parametrize('problem', ['gap', 'duplicate', 'reordered', 'clock_reset', 'different_budget'])
+def test_unreliable_long_window_does_not_fall_back_to_last_twenty(long_training_rows, problem):
+    rows = long_training_rows.copy()
+    if problem == 'gap':
+        rows.pop(1000)
+    elif problem == 'duplicate':
+        rows.insert(1000, rows[1000])
+    elif problem == 'reordered':
+        rows[1000], rows[1001] = rows[1001], rows[1000]
+    elif problem == 'clock_reset':
+        rows[1000] = rows[1000].replace('19920s', '1s')
+    else:
+        rows[1000] = rows[1000].replace('/7817', '/9999')
+    assert speed_window({'text': '\n'.join(rows), 'mtime': NOW.timestamp()}, [2100, 7817], NOW) is None
+
+
 @pytest.fixture
 def prefix_inputs(tmp_path):
     folder = tmp_path / 'audit'
