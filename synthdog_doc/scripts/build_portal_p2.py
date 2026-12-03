@@ -550,6 +550,19 @@ def pilot_cross_arm_table(pilot):
             '† 表示评分存在回退或降级，完整页数仍保留；正常结束不代表识别正确。</p>')
 
 
+def cleaned_empty_cell(result):
+    """A missing counter is different from a measured zero or a direct Markdown input."""
+    value = result.get('empty_after_clean')
+    if result.get('markdown_collection') == 'direct_markdown':
+        return '不适用' if value is None else '待核对'
+    if value is None:
+        return '未记录'
+    outputs = result['prediction_status']
+    if type(value) is not int or not 0 <= value <= outputs.get('ok', 0) + outputs.get('truncated', 0):
+        return '待核对'
+    return value
+
+
 def three_dataset_table(synth, real):
     official_path = D / 'bench/runs/official1651/report.json'
     official = json.loads(official_path.read_text()) if official_path.exists() else {'models': {}}
@@ -586,7 +599,7 @@ def three_dataset_table(synth, real):
             fallback = sum(result.get('match_fallbacks', {}).values())
             details.append([e(result.get('display', name)), result['pages'],
                             counts.get('ok', 0), counts.get('truncated', 0), failures,
-                            result.get('empty_after_clean', 0), fallback])
+                            cleaned_empty_cell(result), fallback])
         if details:
             out += ('<details><summary>官方集：完整页数、输出截断与评分回退</summary>' +
                     table(['模型', '评测页数', '正常输出', '截断输出', '失败 / 空输出',
@@ -594,8 +607,8 @@ def three_dataset_table(synth, real):
                           details, num_cols=(1, 2, 3, 4, 5, 6)) +
                     '<p class="note">截断页保留已生成内容，失败和空输出页也计入完整评测。'
                     '正常输出仅表示推理正常结束，不表示内容全部识别正确。'
-                    '“清理后变为空白”另行统计原始返回非空、经固定 Markdown 清理后为空的页面，'
-                    '不代表额外的评测页。</p></details>')
+                    '“清理后变为空白”统计正常或截断的返回经 Markdown 清理后为空的页，已包含在前述页数中。'
+                    '直接提交 Markdown 的模型不适用；未记录表示没有取得该计数。</p></details>')
     pilot_path = D / 'portal_src/pilot_qwen35.json'
     pilot = json.loads(pilot_path.read_text()) if pilot_path.exists() else {'runs': []}
     out += ('<h3 id="pilot-compare">Qwen3.5-4B：三组训练 × 两种预测方式</h3>'
