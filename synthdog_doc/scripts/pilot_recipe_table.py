@@ -14,6 +14,9 @@ TASKS = {"text", "formula", "table", "layout", "markdown"}
 CROP_REPORT = "page_layout_coverage_20261204_v1/result.json"
 CROP_SHA = "6accd9f42f370ad14f831d7ddf6d139224aceccdb9e257e2d347746602ad17ad"
 
+RAW_LAYOUT_REPORT = "raw_layout_population_20261204_v2/result.json"
+RAW_LAYOUT_SHA = "a87757043e1371ee48bc48c73a00d74ff040347cbd961d26a11217d358442bf7"
+ELEMENT_BUILDER = "6b1e67311854820153924bd0c24120c627cb7c74ad689cf2d7c8a18db5138893"
 
 def composition(remixed, original):
     """The two manifests must describe the same one-pass population before padding."""
@@ -81,6 +84,36 @@ def crop_coverage_note(root, recipe):
         return ""
 
 
+
+def raw_layout_note(root, recipe):
+    """Distinguish an available detection target from an eligible OCR crop and an actual training row."""
+    path = root / RAW_LAYOUT_REPORT
+    if not path.is_file():
+        return ""
+    try:
+        raw = path.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != RAW_LAYOUT_SHA:
+            raise ValueError("different source census")
+        result = json.loads(raw)
+        pins = result["input_sha256"]
+        if (result["element_builder_version"] != "sdd-elements-v2" or pins["element_derivation"] != ELEMENT_BUILDER
+                or pins["prior"] != CROP_SHA or pins["plan"] != recipe["database_sha256"]):
+            raise ValueError("not the training plan or its actual layout builder")
+        total, kept = result["raw_input_pages"], result["eligible_with_verified_layout"]
+        removed = result["early_excluded_by_reason"]
+        if (sum(group["pages"] for group in removed.values()) + kept != total or
+                any(not (g["pages"] == g["decoded_images"] == g["nonempty_layout_list"]
+                         == g["annotation_matches_image_name_and_dimensions"] == g["has_usable_layout_target"])
+                    for g in removed.values()) or removed["empty_target"]["with_any_recognition_crop"] != 0):
+            raise ValueError("full source coverage not established")
+        return (f'<p id="pilot-raw-layout">筛选前的 {total:,} 张候选页全部有非空布局标注，按训练时的规则均可生成整页布局目标。'
+                f'其中 {removed["empty_target"]["pages"]:,} 张的 Markdown 为空：它们有布局框，'
+                '但没有可配文字、公式或表格答案的识别裁块。这些页未进入训练。</p>')
+    except (OSError, KeyError, ValueError, TypeError) as exc:
+        print(f"Skipping unverified raw layouts: {exc}", file=sys.stderr)
+        return ""
+
+
 def pilot_recipe_table(root, table):
     try:
         manifests = []
@@ -103,4 +136,4 @@ def pilot_recipe_table(root, table):
             f'过滤后仍有 {real_layout:,} 条真实布局样本。C 用合成页成像退化后的元素类别和位置学习整页布局，'
             '也按这些标注框裁出文字、公式、表格用于识别训练。每组用同一份最终权重比较两种预测方式：'
             '一阶段看整页直接写 Markdown；两阶段先预测布局，再识别裁块并按顺序拼页。评测不使用标注框。</p>'
-            + crop_coverage_note(root, manifests[1]) + '</details>')
+            + raw_layout_note(root, manifests[1]) + crop_coverage_note(root, manifests[1]) + '</details>')

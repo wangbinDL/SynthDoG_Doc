@@ -73,3 +73,25 @@ def test_crop_coverage_needs_the_original_result_and_training_plan(tmp_path, mon
     assert recipe_table.crop_coverage_note(tmp_path, dict(recipe, database_sha256="other-plan")) == ""
     path.write_bytes(data.replace(b'"pages_without_final_crop": 1', b'"pages_without_final_crop": 0'))
     assert recipe_table.crop_coverage_note(tmp_path, recipe) == ""
+
+
+def test_raw_layout_note_requires_the_extractor_used_for_training_and_every_excluded_page(tmp_path, monkeypatch):
+    classification = {'pages': 3, 'decoded_images': 3, 'nonempty_layout_list': 3,
+                      'annotation_matches_image_name_and_dimensions': 3, 'has_usable_layout_target': 3,
+                      'with_any_recognition_crop': 0}
+    evidence = {'raw_input_pages': 5, 'eligible_with_verified_layout': 2, 'early_excluded_by_reason': {'empty_target': classification},
+                'element_builder_version': 'sdd-elements-v2', 'input_sha256': {
+                    'element_derivation': recipe_table.ELEMENT_BUILDER, 'prior': recipe_table.CROP_SHA, 'plan': 'one-plan'}}
+    p = tmp_path / recipe_table.RAW_LAYOUT_REPORT
+    p.parent.mkdir()
+    def show():
+        data = json.dumps(evidence).encode()
+        p.write_bytes(data)
+        monkeypatch.setattr(recipe_table, 'RAW_LAYOUT_SHA', hashlib.sha256(data).hexdigest())
+        return recipe_table.raw_layout_note(tmp_path, sample())
+    assert '5 张候选页全部有非空布局标注' in show()
+    classification['has_usable_layout_target'] = 2
+    assert show() == ''
+    classification['has_usable_layout_target'] = 3
+    evidence['input_sha256']['element_derivation'] = 'earlier extraction code'
+    assert show() == ''
