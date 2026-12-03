@@ -11,6 +11,8 @@ FROZEN = {
     "recipes_frozen.json": "9b2745881a0c7cb0764602821bdb9e6256e9c9c547d2580b88422298eb943f5a",
 }
 TASKS = {"text", "formula", "table", "layout", "markdown"}
+CROP_REPORT = "page_layout_coverage_20261204_v1/result.json"
+CROP_SHA = "6accd9f42f370ad14f831d7ddf6d139224aceccdb9e257e2d347746602ad17ad"
 
 
 def composition(remixed, original):
@@ -48,6 +50,37 @@ def composition(remixed, original):
     return [*rows, ("有效训练样本合计", *totals)]
 
 
+def crop_coverage_note(root, recipe):
+    """The optional page counts must come from the same plan as the published training rows."""
+    path = root / CROP_REPORT
+    if not path.is_file():
+        return ""
+    try:
+        data = path.read_bytes()
+        if hashlib.sha256(data).hexdigest() != CROP_SHA:
+            raise ValueError("different crop-coverage report")
+        evidence = json.loads(data)
+        pages = recipe["common_synthetic_pages"]
+        counts = evidence["final_C_unique_rows_by_task"]
+        if (evidence["training_plan_sha256"] != recipe["database_sha256"]
+                or counts != recipe["arms"]["C_synth_elements"]["task_counts"]
+                or pages != evidence["common_training_pages"]):
+            raise ValueError("different training input")
+        with_crop = evidence["pages_with_any_final_crop"]
+        no_crop = evidence["pages_without_final_crop"]
+        parents = evidence["pages_with_a_crop_by_type"]
+        before = evidence["pages_with_both_image_matched_markdown_and_layout"]
+        return (f'<p id="pilot-crop-coverage">初筛后的 {before:,} 张合成页逐页都有与整页图像对应的布局标注。'
+                f'最终训练共用 {pages:,} 张，其中 {with_crop:,} 张为 C 组提供了至少一个识别裁块；'
+                f'另有 {no_crop:,} 张保留整页和布局，没有识别裁块进入配方。'
+                f'按来源页计，文字裁块来自 {parents["text"]:,} 页、公式来自 {parents["formula"]:,} 页、'
+                f'表格来自 {parents["table"]:,} 页，同一页可贡献多类。这里核对了页与标注的对应关系，'
+                '未逐框人工验收。</p>')
+    except (OSError, KeyError, ValueError, TypeError) as exc:
+        print(f"Skipping unverified crop coverage: {exc}", file=sys.stderr)
+        return ""
+
+
 def pilot_recipe_table(root, table):
     try:
         manifests = []
@@ -69,4 +102,5 @@ def pilot_recipe_table(root, table):
             + '<p>A 的真实数据分为文字、公式、表格、布局和整页 Markdown，过滤前各有 100 万条。'
             f'过滤后仍有 {real_layout:,} 条真实布局样本。C 用合成页成像退化后的元素类别和位置学习整页布局，'
             '也按这些标注框裁出文字、公式、表格用于识别训练。每组用同一份最终权重比较两种预测方式：'
-            '一阶段看整页直接写 Markdown；两阶段先预测布局，再识别裁块并按顺序拼页。评测不使用标注框。</p></details>')
+            '一阶段看整页直接写 Markdown；两阶段先预测布局，再识别裁块并按顺序拼页。评测不使用标注框。</p>'
+            + crop_coverage_note(root, manifests[1]) + '</details>')

@@ -8,6 +8,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from pilot_recipe_table import FROZEN, composition, pilot_recipe_table  # noqa: E402
+import pilot_recipe_table as recipe_table  # noqa: E402
 
 
 def sample():
@@ -53,3 +54,22 @@ def test_changed_training_manifest_cannot_publish_invented_counts(tmp_path, monk
     assert 'id="pilot-training-data"' in panel and '2 条真实布局样本' in panel
     (tmp_path / "recipes_frozen.json").write_bytes(raw + b" ")
     assert pilot_recipe_table(tmp_path, mk_table) == ""
+
+
+def test_crop_coverage_needs_the_original_result_and_training_plan(tmp_path, monkeypatch):
+    recipe = sample()
+    ev = {"training_plan_sha256": "one-plan", "common_training_pages": 2,
+          "pages_with_any_final_crop": 1, "pages_without_final_crop": 1,
+          "pages_with_a_crop_by_type": {"text": 1, "formula": 1, "table": 1},
+          "pages_with_both_image_matched_markdown_and_layout": 3,
+          "final_C_unique_rows_by_task": recipe["arms"]["C_synth_elements"]["task_counts"]}
+    path = tmp_path / recipe_table.CROP_REPORT
+    path.parent.mkdir()
+    data = json.dumps(ev).encode()
+    path.write_bytes(data)
+    monkeypatch.setattr(recipe_table, "CROP_SHA", hashlib.sha256(data).hexdigest())
+    note = recipe_table.crop_coverage_note(tmp_path, recipe)
+    assert "1 张为 C 组提供了至少一个识别裁块" in note and "另有 1 张保留整页和布局" in note
+    assert recipe_table.crop_coverage_note(tmp_path, dict(recipe, database_sha256="other-plan")) == ""
+    path.write_bytes(data.replace(b'"pages_without_final_crop": 1', b'"pages_without_final_crop": 0'))
+    assert recipe_table.crop_coverage_note(tmp_path, recipe) == ""
