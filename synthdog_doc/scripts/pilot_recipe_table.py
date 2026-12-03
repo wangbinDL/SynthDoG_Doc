@@ -128,6 +128,8 @@ def pilot_recipe_table(root, table):
         return ""
     data = [[name, *(f"{n:,}" for n in counts)] for name, *counts in rows]
     real_layout = manifests[0]["arms"]["A_real_synth"]["task_counts"]["layout"]
+    actual = ('<p><a href="pilot-progress/training-inputs.html">已完训组实际读了哪些数据？按语言、文档类型和任务查看或下载</a></p>'
+              if (root.parent / "portal/pilot-progress/training-inputs.html").is_file() else "")
     return ('<details id="pilot-training-data"><summary>三组训练配方各包含哪些数据？布局框怎么用？</summary>'
             '<p>每组的方案都是从同一原模型微调一次。下表列出配方中的有效样本数，未计为凑齐批次而重复的记录。'
             '三组共用同一批合成整页；同一页也能用来教模型找布局、读裁块，所以样本数可以大于原图页数。</p>'
@@ -136,4 +138,4 @@ def pilot_recipe_table(root, table):
             f'过滤后仍有 {real_layout:,} 条真实布局样本。C 用合成页成像退化后的元素类别和位置学习整页布局，'
             '也按这些标注框裁出文字、公式、表格用于识别训练。每组用同一份最终权重比较两种预测方式：'
             '一阶段看整页直接写 Markdown；两阶段先预测布局，再识别裁块并按顺序拼页。评测不使用标注框。</p>'
-            + raw_layout_note(root, manifests[1]) + crop_coverage_note(root, manifests[1]) + '</details>')
+            + actual + raw_layout_note(root, manifests[1]) + crop_coverage_note(root, manifests[1]) + '</details>')

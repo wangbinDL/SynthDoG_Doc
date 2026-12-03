@@ -13,6 +13,7 @@
 三组共同整页由整页/布局可用性、评测重合排除和同任务去重共同确定，三组页 ID 集合必须完全一致。
 裁块来自合成数据已有的布局坐标，推理时的二阶段评测只能使用模型预测框，不读取标注框。
 [评测页的三组配方表](https://mmdata-wb.iap.platform.shaipower.com/docintel/synthdog-doc/benchmark.html#pilot-training-data)列出各组的真实样本、合成整页、布局标注和三类裁块。每组训练一次，同一份最终权重分别做整页直出和预测框拼页。
+[B/C 实际读取与监督 token 分布（12 月 4 日快照）](pilot_training_inputs_bc_20261204.md)按语言、文档类型和训练任务拆分；[实时用量表](https://mmdata-wb.iap.platform.shaipower.com/docintel/synthdog-doc/pilot-progress/training-inputs.html)会在 A 完训验收后补齐。
 本轮不扩大正式合成生产。
 
 [八个参考模型的三套实测结果](official_reference_20261204.md)已齐全。原始 OmniDocBench 上，参考配置的 Qwen3.5-4B（英文整页提示、8K 输出）为 85.59；本试点以同配置的未微调模型（中文任务提示、16K 输出）计算增益，整页直出为 81.73，两阶段为 44.84。
