@@ -21,7 +21,7 @@
 [C 组完整六项评测及 C−B 对照（2026-12-02）](pilot_arm_c_results_20261202.md)。
 [同一权重两种预测的生成量对照](pilot_stage_work_20261204.md)列出原模型、B、C 在三套评测上的实际输入条数、输出 token 和得分。C 在真实集直出为 85.18，预测框拼页为 82.76；后者生成的 token 是前者的 2.27 倍。
 C 的训练消费与最终权重验收另见[C 训练验收快照](pilot_arm_c_acceptance_20261202.md)。
-当前微调评分完成 **12/18**，B/C 各六项，原模型六项基线另计；A 的最终训练及六项评测仍未完成。
+截至 2026-12-04 04:37（北京时间），微调评分完成 **12/18**：B/C 各六项，A 仍在训练。原模型六项基线另计。后续结果见[三套评测的同配置对照表](https://mmdata-wb.iap.platform.shaipower.com/docintel/synthdog-doc/benchmark.html#pilot-compare)，可直接下载 CSV。
 
 [相对 16K 原模型的分差与配对区间](https://mmdata-wb.iap.platform.shaipower.com/docintel/synthdog-doc/benchmark.html#pilot-vs-original)可用于查看微调收益。多语言真实集的一阶段整页直出，B 比原模型高 3.60 分（95% 区间 +0.88～+6.30），C 高 3.89 分（+1.33～+6.40）。这两项都只反映本次评测样本的不确定性。判断 C 与 B 的差别要看[两组直接配对](https://mmdata-wb.iap.platform.shaipower.com/docintel/synthdog-doc/benchmark.html#pilot-cross-arm)：同一项 C−B 为 +0.29 分（−1.79～+2.44），目前分不出胜负。
 
@@ -29,7 +29,7 @@ A 的 16 卡重训在[第 12,500 步的输入核验](pilot_a16_prefix_12500_2026
 
 2026-12-02（UTC+8）本轮记录汇总：A 训练采样于 12:58:45，C−B 配对任务已于 12:43:30 成功结束。
 
-| 组 | 当前状态 | 已完成训练步 | 存点与评测 |
+| 组 | 12 月 2 日观测状态 | 当时已完成训练步 | 当时的存点与评测 |
 |---|---|---:|---|
 | A | 16 H800，从原始模型完整重训 | 5,014/20,304 | checkpoint-5000 局部检查通过；六项评测待最终验收 |
 | B | 完训，资源已释放 | 798/798 | checkpoint-798 最终验收与六项评测完成 |
