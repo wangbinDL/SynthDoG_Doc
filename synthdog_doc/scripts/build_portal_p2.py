@@ -559,7 +559,8 @@ def three_dataset_table(synth, real):
     out += ('<p class="note">三列分别在各自完整评测集上打分，均为 0–100 综合分。'
             '“官方”指 OmniDocBench 原始评测集；本表填入本项目实测值。待测不代表 0 分。'
             '† 表示评分过程中存在回退或降级，需结合逐页记录解释；目前合成 Qwen3.5-4B 有 2 页匹配超时回退，'
-            '真实 PaddleOCR-VL-1.6 有 1 页。合成集与训练共享模板和内容包，只作域内诊断。</p>')
+            '真实 PaddleOCR-VL-1.6 有 1 页；Step-5 Preview 合成、真实各 1 页（新 12 语子集也有 1 页，旧 10 语子集没有）。'
+            '合成集与训练共享模板和内容包，只作域内诊断。</p>')
     if official.get('provenance'):
         p = official['provenance']
         out += f'<p class="note">官方集实测来源：{e(p.get("run"))}；标注 SHA-256：<code>{e(p.get("gt_sha256"))}</code></p>'
