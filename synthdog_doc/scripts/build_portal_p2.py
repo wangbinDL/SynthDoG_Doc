@@ -362,6 +362,7 @@ def score_cell(model):
 
 PILOT_DATASETS = ('official1651', 'synthetic1980', 'real1883')
 PILOT_STAGES = {'one_stage': '一阶段 · 整页直出', 'two_stage': '两阶段 · 预测布局后识别'}
+PILOT_ARM_LETTERS = {'A_real_synth': 'A', 'B_synth': 'B', 'C_synth_elements': 'C'}
 COMPARISON_FIELDS = ('dataset_sha256', 'gt_sha256', 'ruler_id', 'setting_id', 'stage')
 PILOT_ARM_PAIRS = (('B_synth', 'C_synth_elements'), ('B_synth', 'A_real_synth'),
                    ('C_synth_elements', 'A_real_synth'))
@@ -408,12 +409,15 @@ def pilot_comparison_table(pilot):
 
     for stage, label in PILOT_STAGES.items():
         baseline = baselines.get(stage, {})
-        rows.append(['<b>原始 Qwen3.5-4B</b>', label, e(baseline.get('status', '同配置基线待测')),
+        rows.append(['<b>原始 Qwen3.5-4B</b><br><span class="note">微调对照 · 16K 输出上限</span>',
+                     label, e(baseline.get('status', '同配置基线待测')),
                      *cells(baseline.get('results', {}), {}, stage)])
     for run in pilot.get('runs', []):
+        letter = PILOT_ARM_LETTERS.get(run.get('arm'))
+        recipe = f'{letter} 组 · {run["label"]}' if letter else run['label']
         for stage, label in PILOT_STAGES.items():
             experiment = run.get('stages', {}).get(stage, {})
-            rows.append([f'<b>{e(run["label"])}</b>', label,
+            rows.append([f'<b>{e(recipe)}</b>', label,
                          e(experiment.get('status', run.get('status', '待开训'))),
                          *cells(experiment.get('results', {}),
                                 baselines.get(stage, {}).get('results', {}), stage)])
@@ -552,7 +556,11 @@ def three_dataset_table(synth, real):
         if name == 'gt-oracle':
             continue
         pipeline = '版面检测 → 逐块识别' if name in ('MinerU2.5-Pro', 'PaddleOCR-VL-1.6') else '整页 → Markdown'
-        rows.append([f"<b>{e(model['display'])}</b>", e(pipeline), score_cell(official['models'].get(name)),
+        method = e(pipeline)
+        if name == 'Qwen3.5-4B':
+            method += ('<br><span class="note">参考配置 · 8K 输出上限；'
+                       '<a href="#pilot-compare">微调对照用 16K</a></span>')
+        rows.append([f"<b>{e(model['display'])}</b>", method, score_cell(official['models'].get(name)),
                      score_cell(model), score_cell((real or {}).get(name))])
     out = table(['模型', '推理流程', '官方 OmniDocBench · 1651 页 ↑', '多语言合成 · 1980 页 ↑',
                  '多语言真实 · 1883 页 ↑'], rows, num_cols=(2, 3, 4))
@@ -588,7 +596,11 @@ def three_dataset_table(synth, real):
                     '不代表额外的评测页。</p></details>')
     pilot_path = D / 'portal_src/pilot_qwen35.json'
     pilot = json.loads(pilot_path.read_text()) if pilot_path.exists() else {'runs': []}
-    out += '<h3 id="pilot-compare">Qwen3.5-4B：三组训练 × 两种预测方式</h3>' + pilot_comparison_table(pilot)
+    out += ('<h3 id="pilot-compare">Qwen3.5-4B：三组训练 × 两种预测方式</h3>'
+            '<p>看微调变化，请比较下表中同一种预测方式的原模型和 A、B、C。'
+            '本表统一使用五任务中文指令、16K 输出上限和 64K 上下文；'
+            '上面的参考榜单使用英语整页指令、8K 输出上限和 16K 上下文评测 Qwen3.5-4B。</p>')
+    out += pilot_comparison_table(pilot)
     if pilot.get('progress_snapshot'):
         progress = pilot['progress_snapshot']
         freshness = '状态观测已过期，等待刷新' if progress.get('stale') else '运行状态核验时间'
@@ -831,7 +843,6 @@ def build_noreuse(portal):
     dup = load("results/dup_detail_v2.json", {})
     audit = (load("results/audit_v2.json", {}) or {}).get("summary", {})
     excl = load("plan/exclude_eval_v2.stats.json", {})
-    summ = load("plan/plan_v1.summary.json", {})
     idx = json.loads((portal / "p2/noreuse/index.json").read_text(encoding="utf-8"))
     C2 = D / "content_v2"
 
@@ -887,7 +898,6 @@ def build_noreuse(portal):
     zh_kind = dict(kinds + [("news", "新闻"), ("prose", "书籍正文")])
     ex_txt = "、".join(f"{zh_kind.get(k, k)} {v}" for k, v in ex_n.most_common())
     rel_txt = "、".join(f"{zh_kind.get(k, k)} {v}" for k, v in rel_n.most_common())
-    left = {lg: (summ.get(lg) or {}).get("_left", {}) for lg in langs}
     # samples
     strips_html = []
     for s_ in idx["strips"]:
