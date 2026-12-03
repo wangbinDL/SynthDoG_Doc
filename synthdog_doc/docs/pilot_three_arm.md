@@ -19,6 +19,8 @@
 C 的训练消费与最终权重验收另见[C 训练验收快照](pilot_arm_c_acceptance_20261202.md)。
 当前微调评分完成 **12/18**，B/C 各六项，原模型六项基线另计；A 的最终训练及六项评测仍未完成。
 
+[相对 16K 原模型的分差与配对区间](https://mmdata-wb.iap.platform.shaipower.com/docintel/synthdog-doc/benchmark.html#pilot-vs-original)可用于查看微调收益。多语言真实集的一阶段整页直出，B 比原模型高 3.60 分（95% 区间 +0.88～+6.30），C 高 3.89 分（+1.33～+6.40）。这两项都只反映本次评测样本的不确定性。判断 C 与 B 的差别要看[两组直接配对](https://mmdata-wb.iap.platform.shaipower.com/docintel/synthdog-doc/benchmark.html#pilot-cross-arm)：同一项 C−B 为 +0.29 分（−1.79～+2.44），目前分不出胜负。
+
 A 的 16 卡重训在[前 12,000 步逐条核验](pilot_a16_prefix_12000_20261204.md)中已见到 **120,414 张不同合成页**，占共同合成训练页的 58.95%。3,072,000 条训练记录中有 120,416 次合成整页读取（3.92%）；合成整页贡献 8.95% 的监督输出 token。与[第 11,500 步](pilot_a16_prefix_11500_20261203.md)相比新增 4,993 张。[小时快照](https://mmdata-wb.iap.platform.shaipower.com/docintel/synthdog-doc/pilot-progress/latest.html)同时显示最近训练步数与另行核实的累计用量。两者各有自己的观测步数，不能用训练进度推算独立页数。
 
 2026-12-02（UTC+8）本轮记录汇总：A 训练采样于 12:58:45，C−B 配对任务已于 12:43:30 成功结束。

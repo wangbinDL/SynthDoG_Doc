@@ -10,6 +10,7 @@ import json
 import math
 from pathlib import Path
 
+from pilot_baseline_effects import baseline_effects_table
 from pilot_live_progress import display_time
 
 D = Path("/data/synthdog-doc")
@@ -612,6 +613,7 @@ def three_dataset_table(synth, real):
     out += ('<p class="note">括号内为相对同种预测方式原始模型的分差。只有数据版本、标注、评分器、'
             '生成设置和页数全部一致且完成核验时才显示分差；尚未完成的项显示“待测”。'
             '两阶段使用模型预测框，不使用标注框。单训练种子的试点不代表多种子稳定性。</p>')
+    out += baseline_effects_table(pilot, D / 'pilot-20261128/eval', table, pilot_delta, PILOT_STAGES)
     out += pilot_stage_comparison_table(pilot)
     out += pilot_cross_arm_table(pilot)
     reference_path = D / 'portal_src/official_odb_reference.json'
