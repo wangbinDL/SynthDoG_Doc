@@ -1,0 +1,27 @@
+{
+  "defined_before_reading_subgroup_scores_at": "2026-12-03T15:38:56.524438+00:00",
+  "split": "synthetic",
+  "scope": "Post hoc, fixed two groups based only on a verified training-page recipe; not a new official evaluation or a test of zero-shot language learning",
+  "groups": {
+    "in_common_recipe": 1800,
+    "nl_pl": 180
+  },
+  "outside_languages": [
+    "nl",
+    "pl"
+  ],
+  "metrics": [
+    "text_edit",
+    "formula_cdm",
+    "table_teds"
+  ],
+  "overall": "100*(1-text_edit+formula_cdm+table_teds)/3; components are averaged within the subgroup, missing components => null; every available scored page in each component retained",
+  "checks": "All page names match frozen GT; per-metric page sets identical between subjects; full-population scores reconstructed to 1e-9, no dropped fallbacks or truncations. No newly inferred pages, no confidence or significance claim.",
+  "recipe_mix_sha256": "7f0339772fef20fb3de5a33a14c885fda70d989599ed11223b8fe12709a1e661",
+  "frozen_contract_sha256": "6685af692b116d151fc7be3796d6949693ea3a74cd21c12d4f59e0743d2001c7",
+  "score_receipts": {
+    "original-v2": "b60e255be1e62058f7ca858f29dfe37ca235a8b3b021bd61b1f73704921e8fb3",
+    "arm-b-v2": "a77907ee6030641cc3f9bb287cc416bb5c5aa09f9316918ebc644fb1626245bd",
+    "arm-c-v2": "b98ca3dcf343cebfe711a1364f3997bb63468957043ec1ce26f4d700b53cbf25"
+  }
+}

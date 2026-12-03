@@ -28,13 +28,19 @@ def test_recipe_join_ignores_crop_and_padding_but_rejects_missing_arm():
 def test_join_uses_content_hashes_and_preserves_missing_language_type_cells(tmp_path):
     pages = [dict(record_id='sdd:v6:' + name, name=name, source_kind='v6', doc_type=typ,
                   lang=lang, branch='scan', image_sha256=name, target_sha256=name)
-             for name, lang, typ in [('one', 'en', 'book'), ('two', 'ja', 'paper')]]
+             for name, lang, typ in [('book__en__one', 'en', 'book'), ('paper__ja__two', 'ja', 'paper')]]
     (tmp_path/'s.jsonl').write_text(''.join(json.dumps(v) + '\n' for v in pages))
     spec = {'eligible_rows': 2, 'files': [{'shard': 's.parquet', 'counts': {'accepted': 2}, 'buckets': {
         'lang:en': 1, 'lang:ja': 1, 'type:book': 1, 'type:paper': 1, 'branch:scan': 2}}]}
-    result = page_mix({'sdd:v6:one': ('one', 'one')}, tmp_path, spec)
+    keys = {'sdd:v6:book__en__one': ('book__en__one', 'book__en__one')}
+    result = page_mix(keys, tmp_path, spec)
     assert result['unique_training_pages'] == 1
     assert result['pages'] == {'en': {'book': 1, 'paper': 0}, 'ja': {'book': 0, 'paper': 0}}
     assert result['excluded']['ja']['paper'] == 1
     with pytest.raises(ValueError, match='Markdown differs'):
-        page_mix({'sdd:v6:one': ('one', 'another target')}, tmp_path, spec)
+        page_mix({'sdd:v6:book__en__one': ('book__en__one', 'another target')}, tmp_path, spec)
+    # Swapping the two source labels preserves the per-shard margins and both content digests.
+    pages[0]['lang'], pages[1]['lang'] = pages[1]['lang'], pages[0]['lang']
+    (tmp_path/'s.jsonl').write_text(''.join(json.dumps(v) + '\n' for v in pages))
+    with pytest.raises(ValueError, match='frozen page ID'):
+        page_mix(keys, tmp_path, spec)

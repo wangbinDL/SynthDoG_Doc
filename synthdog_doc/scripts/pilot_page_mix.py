@@ -59,6 +59,8 @@ def page_mix(pairs, source, manifest):
                 if (not all(isinstance(x, str) and x for x in (lang, typ, row['branch']))
                         or page != 'sdd:' + row['source_kind'] + ':' + row['name'] or page in seen):
                     raise ValueError('invalid or repeated source page')
+                if row['name'].split('__', 2)[:2] != [typ, lang]:
+                    raise ValueError('source language or document type disagrees with its frozen page ID')
                 seen.add(page)
                 buckets.update(('lang:' + lang, 'type:' + typ, 'branch:' + row['branch']))
                 rows += 1
