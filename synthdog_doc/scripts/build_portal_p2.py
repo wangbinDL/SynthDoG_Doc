@@ -5,7 +5,10 @@ UTF-8 declared first); each page reads only local JSON summaries.
   python3 scripts/build_portal_p2.py --portal /data/synthdog-doc/portal
 """
 import argparse
+import base64
+import csv
 import html
+import io
 import json
 import math
 from pathlib import Path
@@ -363,6 +366,8 @@ def score_cell(model):
 
 
 PILOT_DATASETS = ('official1651', 'synthetic1980', 'real1883')
+SCORE_DATASETS = {'official1651': ('原始 OmniDocBench', 1651), 'synthetic1980': ('多语言合成', 1980),
+                  'real1883': ('多语言真实', 1883)}
 PILOT_STAGES = {'one_stage': '一阶段 · 整页直出', 'two_stage': '两阶段 · 预测布局后识别'}
 PILOT_ARM_LETTERS = {'A_real_synth': 'A', 'B_synth': 'B', 'C_synth_elements': 'C'}
 COMPARISON_FIELDS = ('dataset_sha256', 'gt_sha256', 'ruler_id', 'setting_id', 'stage')
@@ -387,16 +392,54 @@ def pilot_delta(result, reference):
     return scores[0] - scores[1]
 
 
-def pilot_comparison_table(pilot):
+def export_score(rows, cohort, model, recipe, inference, dataset, record):
+    """Append the measured value, including zero; never export an unverified trial score."""
+    name, pages = SCORE_DATASETS[dataset]
+    value = record.get('overall') if record else None
+    flag = ''
+    if value is not None:
+        if (type(value) not in (int, float) or not math.isfinite(value) or not 0 <= value <= 100
+                or type(record.get('pages')) is not int or record['pages'] != pages):
+            raise ValueError(f'invalid published score or page count: {model}/{dataset}')
+        health = record.get('healthy')
+        flag = ('否' if health is True else '是' if health is False else '未记录')
+    elif record and record.get('status') in ('verified', 'score_verified'):
+        raise ValueError(f'published score missing: {model}/{dataset}')
+    rows.append((cohort, model, recipe, inference, name, pages, '已测' if value is not None else '待测',
+                 value, flag))
+
+
+def score_download(rows):
+    """Embed the CSV in the HTML so a saved page and its export always share one snapshot."""
+    buf = io.StringIO(newline='')
+    writer = csv.writer(buf)
+    writer.writerow(('对照口径', '模型', '训练配方', '预测方式', '评测集', '评测集总页数', '状态',
+                     '综合分（0–100）', '评分回退或降级'))
+    for row in rows:
+        # Spreadsheet applications may interpret leading operators in a display name.
+        writer.writerow("'" + v if isinstance(v, str) and v.lstrip().startswith(('=', '+', '-', '@'))
+                        else v for v in row)
+    data = base64.b64encode(buf.getvalue().encode('utf-8-sig')).decode('ascii')
+    return ('<p id="score-download"><a download="synthdog-doc-scores.csv" '
+            f'href="data:text/csv;charset=utf-8;base64,{data}">下载三套评测的综合分（CSV）</a>'
+            ' · 含参考榜、试点原模型和 A/B/C。待测分数留空，实测零分保留；'
+            '评分回退或降级单列。CSV 保留原始精度，网页显示两位小数。</p>')
+
+
+def pilot_comparison_table(pilot, export_rows=None):
     """Keep the two inference chains and their original-model baselines separate."""
     baselines = pilot.get('baselines', {})
     rows = []
 
-    def cells(results, reference, stage):
+    def cells(results, reference, stage, recipe):
         values = []
         for dataset in PILOT_DATASETS:
             result = results.get(dataset)
             # A raw score in an unfinished scoring batch is not a published result.
+            if export_rows is not None:
+                export_score(export_rows, '试点 · 中文指令 16K', 'Qwen3.5-4B', recipe,
+                             PILOT_STAGES[stage], dataset,
+                             result if result and result.get('status') == 'verified' else None)
             if not result or result.get('status') != 'verified':
                 values.append('<span class="note">待测</span>')
                 continue
@@ -413,7 +456,7 @@ def pilot_comparison_table(pilot):
         baseline = baselines.get(stage, {})
         rows.append(['<b>原始 Qwen3.5-4B</b><br><span class="note">微调对照 · 16K 输出上限</span>',
                      label, e(baseline.get('status', '同配置基线待测')),
-                     *cells(baseline.get('results', {}), {}, stage)])
+                     *cells(baseline.get('results', {}), {}, stage, '原模型（未微调）')])
     for run in pilot.get('runs', []):
         letter = PILOT_ARM_LETTERS.get(run.get('arm'))
         recipe = f'{letter} 组 · {run["label"]}' if letter else run['label']
@@ -422,7 +465,7 @@ def pilot_comparison_table(pilot):
             rows.append([f'<b>{e(recipe)}</b>', label,
                          e(experiment.get('status', run.get('status', '待开训'))),
                          *cells(experiment.get('results', {}),
-                                baselines.get(stage, {}).get('results', {}), stage)])
+                                baselines.get(stage, {}).get('results', {}), stage, recipe)])
     return table(['实验 / 训练配方', '预测方式', '当前状态', '官方 OmniDocBench ↑',
                   '多语言合成 ↑', '多语言真实 ↑'], rows, num_cols=(3, 4, 5))
 
@@ -597,6 +640,7 @@ def three_dataset_table(synth, real):
     official_path = D / 'bench/runs/official1651/report.json'
     official = json.loads(official_path.read_text()) if official_path.exists() else {'models': {}}
     rows = []
+    export_rows = []
     for name, model in synth.items():
         if name == 'gt-oracle':
             continue
@@ -605,6 +649,9 @@ def three_dataset_table(synth, real):
         if name == 'Qwen3.5-4B':
             method += ('<br><span class="note">参考配置 · 8K 输出上限；'
                        '<a href="#pilot-compare">微调对照用 16K</a></span>')
+        for dataset, report in zip(PILOT_DATASETS, (official['models'], synth, real or {}), strict=True):
+            cohort = '参考榜 · 英文整页 8K' if name == 'Qwen3.5-4B' else '参考榜 · 各模型既有配置'
+            export_score(export_rows, cohort, model['display'], '参考模型', pipeline, dataset, report.get(name))
         rows.append([f"<b>{e(model['display'])}</b>", method, score_cell(official['models'].get(name)),
                      score_cell(model), score_cell((real or {}).get(name))])
     out = table(['模型', '推理流程', '官方 OmniDocBench · 1651 页 ↑', '多语言合成 · 1980 页 ↑',
@@ -645,7 +692,8 @@ def three_dataset_table(synth, real):
             '<p>看微调变化，请比较下表中同一种预测方式的原模型和 A、B、C。'
             '本表统一使用五任务中文指令、16K 输出上限和 64K 上下文；'
             '上面的参考榜单使用英语整页指令、8K 输出上限和 16K 上下文评测 Qwen3.5-4B。</p>')
-    out += pilot_comparison_table(pilot)
+    out += pilot_comparison_table(pilot, export_rows)
+    out += score_download(export_rows)
     out += pilot_recipe_table(D / 'pilot-20261128', table)
     if pilot.get('progress_snapshot'):
         progress = pilot['progress_snapshot']
