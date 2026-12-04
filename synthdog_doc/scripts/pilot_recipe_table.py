@@ -19,6 +19,8 @@ CROP_SHA = "6accd9f42f370ad14f831d7ddf6d139224aceccdb9e257e2d347746602ad17ad"
 RAW_LAYOUT_REPORT = "raw_layout_population_20261204_v2/result.json"
 RAW_LAYOUT_SHA = "a87757043e1371ee48bc48c73a00d74ff040347cbd961d26a11217d358442bf7"
 ELEMENT_BUILDER = "6b1e67311854820153924bd0c24120c627cb7c74ad689cf2d7c8a18db5138893"
+COMMON_SCREEN_REPORT = "common_page_screen_20261204_retry1/result.json"
+COMMON_SCREEN_SHA = "d21948818b2aff5d22886fdc6762feb90616b418b24f7c419d30f90221826f39"
 
 def composition(remixed, original):
     """The two manifests must describe the same one-pass population before padding."""
@@ -111,6 +113,36 @@ def crop_coverage_note(root, recipe):
         return ""
 
 
+def common_filter_note(root, recipe):
+    path = root / COMMON_SCREEN_REPORT
+    if not path.is_file():
+        return ""
+    try:
+        raw = path.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != COMMON_SCREEN_SHA:
+            raise ValueError("unverified common-page audit")
+        j = json.loads(raw)
+        n = j["not_in_common"]
+        fail = "answer_exceeds_8192"
+        cells = {(r["markdown"], r["layout"]): r["pages"] for r in j["excluded_pairs"]}
+        if (j["inputs"]["plan"] != recipe["database_sha256"]
+                or j["common_pages_each_arm"] != recipe["common_synthetic_pages"]
+                or j["eligible_after_first_screen"] != n + j["common_pages_each_arm"]
+                or j["output_token_limit"] != 8192 or j["excluded_by_document_type"] != {"newspaper": n}
+                or len(cells) != len(j["excluded_pairs"]) or sum(cells.values()) != n
+                or set(cells) != {(fail, "ready"), ("ready", fail), (fail, fail)}):
+            raise ValueError("page audit differs from the frozen recipe")
+        md, layout, both = cells[fail, "ready"], cells["ready", fail], cells[fail, fail]
+        return (f'<p id="pilot-common-page-screen">初筛后未进入共同配方的 {n:,} 张都是报纸页。'
+                f'按每条训练答案 {j["output_token_limit"]:,} token 的上限逐页核对：'
+                f'{md:,} 张只有整页 Markdown 超限，{layout:,} 张只有布局 JSON 超限，{both:,} 张两种答案均超限。'
+                f'其中 {layout:,} 张的整页 Markdown 本身通过筛选；为了让三组使用同一批页，'
+                '只训练整页的 B 组也没有收录它们。这些页有布局标注，超限指答案长度。</p>')
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        print(f"Skipping unverified common-page audit: {exc}", file=sys.stderr)
+        return ""
+
+
 
 def raw_layout_note(root, recipe):
     """Distinguish an available detection target from an eligible OCR crop and an actual training row."""
@@ -178,4 +210,5 @@ def pilot_recipe_table(root, table):
             f'过滤后仍有 {real_layout:,} 条真实布局样本。C 用合成页成像退化后的元素类别和位置学习整页布局，'
             '也按这些标注框裁出文字、公式、表格用于识别训练。每组用同一份最终权重比较两种预测方式：'
             '一阶段看整页直接写 Markdown；两阶段先预测布局，再识别裁块并按顺序拼页。评测不使用标注框。</p>'
-            + actual + raw_layout_note(root, manifests[1]) + crop_coverage_note(root, manifests[1]) + '</details>')
+            + actual + raw_layout_note(root, manifests[1]) + common_filter_note(root, manifests[1])
+            + crop_coverage_note(root, manifests[1]) + '</details>')
