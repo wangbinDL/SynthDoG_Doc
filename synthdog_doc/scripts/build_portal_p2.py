@@ -5,12 +5,19 @@ UTF-8 declared first); each page reads only local JSON summaries.
   python3 scripts/build_portal_p2.py --portal /data/synthdog-doc/portal
 """
 import argparse
+import base64
+import csv
+import hashlib
 import html
+import io
 import json
 import math
 from pathlib import Path
 
+from pilot_baseline_effects import baseline_effects_table
+from pilot_crop_localization_panel import crop_recall_table
 from pilot_live_progress import display_time
+from pilot_recipe_table import pilot_recipe_table
 
 D = Path("/data/synthdog-doc")
 PAGES = [("p2.html", "第二阶段总览"), ("languages.html", "语言扩展"), ("datapool.html", "数据池"),
@@ -361,7 +368,10 @@ def score_cell(model):
 
 
 PILOT_DATASETS = ('official1651', 'synthetic1980', 'real1883')
+SCORE_DATASETS = {'official1651': ('原始 OmniDocBench', 1651), 'synthetic1980': ('多语言合成', 1980),
+                  'real1883': ('多语言真实', 1883)}
 PILOT_STAGES = {'one_stage': '一阶段 · 整页直出', 'two_stage': '两阶段 · 预测布局后识别'}
+PILOT_ARM_LETTERS = {'A_real_synth': 'A', 'B_synth': 'B', 'C_synth_elements': 'C'}
 COMPARISON_FIELDS = ('dataset_sha256', 'gt_sha256', 'ruler_id', 'setting_id', 'stage')
 PILOT_ARM_PAIRS = (('B_synth', 'C_synth_elements'), ('B_synth', 'A_real_synth'),
                    ('C_synth_elements', 'A_real_synth'))
@@ -384,16 +394,54 @@ def pilot_delta(result, reference):
     return scores[0] - scores[1]
 
 
-def pilot_comparison_table(pilot):
+def export_score(rows, cohort, model, recipe, inference, dataset, record):
+    """Append the measured value, including zero; never export an unverified trial score."""
+    name, pages = SCORE_DATASETS[dataset]
+    value = record.get('overall') if record else None
+    flag = ''
+    if value is not None:
+        if (type(value) not in (int, float) or not math.isfinite(value) or not 0 <= value <= 100
+                or type(record.get('pages')) is not int or record['pages'] != pages):
+            raise ValueError(f'invalid published score or page count: {model}/{dataset}')
+        health = record.get('healthy')
+        flag = ('否' if health is True else '是' if health is False else '未记录')
+    elif record and record.get('status') in ('verified', 'score_verified'):
+        raise ValueError(f'published score missing: {model}/{dataset}')
+    rows.append((cohort, model, recipe, inference, name, pages, '已测' if value is not None else '待测',
+                 value, flag))
+
+
+def score_download(rows):
+    """Embed the CSV in the HTML so a saved page and its export always share one snapshot."""
+    buf = io.StringIO(newline='')
+    writer = csv.writer(buf)
+    writer.writerow(('对照口径', '模型', '训练配方', '预测方式', '评测集', '评测集总页数', '状态',
+                     '综合分（0–100）', '评分回退或降级'))
+    for row in rows:
+        # Spreadsheet applications may interpret leading operators in a display name.
+        writer.writerow("'" + v if isinstance(v, str) and v.lstrip().startswith(('=', '+', '-', '@'))
+                        else v for v in row)
+    data = base64.b64encode(buf.getvalue().encode('utf-8-sig')).decode('ascii')
+    return ('<p id="score-download"><a download="synthdog-doc-scores.csv" '
+            f'href="data:text/csv;charset=utf-8;base64,{data}">下载三套评测的综合分（CSV）</a>'
+            ' · 含参考榜、试点原模型和 A/B/C。待测分数留空，实测零分保留；'
+            '评分回退或降级单列。CSV 保留原始精度，网页显示两位小数。</p>')
+
+
+def pilot_comparison_table(pilot, export_rows=None):
     """Keep the two inference chains and their original-model baselines separate."""
     baselines = pilot.get('baselines', {})
     rows = []
 
-    def cells(results, reference, stage):
+    def cells(results, reference, stage, recipe):
         values = []
         for dataset in PILOT_DATASETS:
             result = results.get(dataset)
             # A raw score in an unfinished scoring batch is not a published result.
+            if export_rows is not None:
+                export_score(export_rows, '试点 · 中文指令 16K', 'Qwen3.5-4B', recipe,
+                             PILOT_STAGES[stage], dataset,
+                             result if result and result.get('status') == 'verified' else None)
             if not result or result.get('status') != 'verified':
                 values.append('<span class="note">待测</span>')
                 continue
@@ -408,52 +456,86 @@ def pilot_comparison_table(pilot):
 
     for stage, label in PILOT_STAGES.items():
         baseline = baselines.get(stage, {})
-        rows.append(['<b>原始 Qwen3.5-4B</b>', label, e(baseline.get('status', '同配置基线待测')),
-                     *cells(baseline.get('results', {}), {}, stage)])
+        rows.append(['<b>原始 Qwen3.5-4B</b><br><span class="note">微调对照 · 16K 输出上限</span>',
+                     label, e(baseline.get('status', '同配置基线待测')),
+                     *cells(baseline.get('results', {}), {}, stage, '原模型（未微调）')])
     for run in pilot.get('runs', []):
+        letter = PILOT_ARM_LETTERS.get(run.get('arm'))
+        recipe = f'{letter} 组 · {run["label"]}' if letter else run['label']
         for stage, label in PILOT_STAGES.items():
             experiment = run.get('stages', {}).get(stage, {})
-            rows.append([f'<b>{e(run["label"])}</b>', label,
+            rows.append([f'<b>{e(recipe)}</b>', label,
                          e(experiment.get('status', run.get('status', '待开训'))),
                          *cells(experiment.get('results', {}),
-                                baselines.get(stage, {}).get('results', {}), stage)])
+                                baselines.get(stage, {}).get('results', {}), stage, recipe)])
     return table(['实验 / 训练配方', '预测方式', '当前状态', '官方 OmniDocBench ↑',
                   '多语言合成 ↑', '多语言真实 ↑'], rows, num_cols=(3, 4, 5))
 
 
 def pilot_stage_comparison_table(pilot):
-    """Display accepted paired changes, bound to the currently published scores."""
+    """Keep registered runs visible while waiting for their verified stage differences."""
+    if not any(pilot.get(key) for key in ('baselines', 'runs', 'stage_comparisons')):
+        return ''
     rows = []
     sources = {'original-v2': pilot.get('baselines', {})}
-    sources.update({run['arm']: run.get('stages', {}) for run in pilot.get('runs', []) if 'arm' in run})
+    # These names identify the frozen recipes. Free-form run or comparison labels
+    # can collide and must never decide which checkpoint a displayed row denotes.
+    labels = {'original-v2': '原始 Qwen3.5-4B', 'A_real_synth': 'A 组 · 真实五任务 + 合成整页',
+              'B_synth': 'B 组 · 仅合成整页', 'C_synth_elements': 'C 组 · 合成整页 + 布局 + 裁块'}
+    for run in pilot.get('runs', []):
+        if 'arm' not in run:
+            continue
+        arm = run['arm']
+        if arm not in labels or arm in sources:
+            raise ValueError('unknown or duplicate stage comparison subject')
+        sources[arm] = run.get('stages', {})
+    comparisons = {}
     for item in pilot.get('stage_comparisons', []):
-        stages = sources.get(item['model'], {})
+        model = item['model']
+        if model not in sources or model in comparisons:
+            raise ValueError('unknown or duplicate stage comparison')
+        comparisons[model] = item.get('results', {})
+    for model, stages in sources.items():
         cells = []
-        available = False
         for dataset in PILOT_DATASETS:
-            paired = item.get('results', {}).get(dataset)
+            paired = comparisons.get(model, {}).get(dataset)
             if not paired or paired.get('status') != 'comparison_verified':
-                cells.append('<span class="note">待测</span>')
+                cells.append('<span class="note">待比较</span>')
                 continue
             one = stages.get('one_stage', {}).get('results', {}).get(dataset, {})
             two = stages.get('two_stage', {}).get('results', {}).get(dataset, {})
+            delta = paired.get('overall_delta')
+            receipt = paired.get('receipt_sha256')
+            same_fields = ('checkpoint_sha256', 'dataset_sha256', 'gt_sha256', 'ruler_id')
             if (any(s.get('status') != 'verified' for s in (one, two)) or
-                    not paired.get('receipt_sha256') or
-                    any(s.get('receipt_sha256') != paired['receipt_sha256'] for s in (one, two)) or
-                    not math.isfinite(paired['overall_delta']) or
-                    not math.isclose(two['overall'] - one['overall'], paired['overall_delta'], abs_tol=1e-9)):
+                    (one.get('stage'), two.get('stage')) != ('one_stage', 'two_stage') or
+                    not isinstance(receipt, str) or not receipt or
+                    any(s.get('receipt_sha256') != receipt for s in (one, two)) or
+                    any(not isinstance(one.get(k), str) or not one[k] or one[k] != two.get(k) for k in same_fields) or
+                    any(type(s.get('pages')) is not int or s['pages'] <= 0 for s in (one, two)) or
+                    one['pages'] != two['pages'] or
+                    any(type(s.get('overall')) not in (int, float) or not 0 <= s['overall'] <= 100 for s in (one, two)) or
+                    type(delta) not in (int, float) or not math.isfinite(delta) or
+                    not math.isclose(two['overall'] - one['overall'], delta, rel_tol=0, abs_tol=1e-9)):
                 raise ValueError('paired stage change does not match the published scores')
-            cell = f'{paired["overall_delta"]:+.2f}'
+            cell = f'{delta:+.2f}'
             if one.get('healthy') is False or two.get('healthy') is False:
                 cell += ' †'
-            interval = paired.get('ci95')
+            if 'ci95' not in paired:
+                raise ValueError('missing paired interval evidence')
+            interval = paired['ci95']
             if interval is not None:
-                if (len(interval) != 2 or not all(math.isfinite(v) for v in interval) or
+                if (not isinstance(interval, (list, tuple)) or len(interval) != 2
+                        or not all(type(v) in (int, float) and -100 <= v <= 100 for v in interval) or
                         interval[0] > interval[1]):
                     raise ValueError('invalid paired interval')
                 cell += f'<br><span class="note">[{interval[0]:+.2f}, {interval[1]:+.2f}]</span>'
+            else:
+                cell += '<br><span class="note">配对区间不可用</span>'
             normal_pages = paired.get('normal_pages')
             normal_delta = paired.get('normal_delta')
+            if normal_pages is None and normal_delta is not None:
+                raise ValueError('invalid normal-page population')
             if normal_pages is not None:
                 if type(normal_pages) is not int or not 0 <= normal_pages <= one['pages']:
                     raise ValueError('invalid normal-page population')
@@ -465,11 +547,7 @@ def pilot_stage_comparison_table(pilot):
                 cell += (f'<br><span class="note">共同正常非空 {normal_pages:,} 页：'
                          f'{normal_score}</span>')
             cells.append(cell)
-            available = True
-        if available:
-            rows.append([e(item['label']), *cells])
-    if not rows:
-        return ''
+        rows.append([e(labels[model]), *cells])
     return ('<h3>同一模型：二阶段相对一阶段的变化</h3>' +
             table(['模型 / 训练配方', '官方 OmniDocBench', '多语言合成', '多语言真实'],
                   rows, num_cols=(1, 2, 3)) +
@@ -480,7 +558,36 @@ def pilot_stage_comparison_table(pilot):
             '“共同正常非空”只统计两种预测均正常结束且非空的页面，另算该子集内分差；'
             '它用于观察截断、空输出以外的差异，不是全量差距的因果解释。'
             '正常结束不代表识别正确；子集缺少公式或表格等分项时不填综合分。'
-            '† 表示参与比较的评分有匹配回退或降级，完整页数仍保留；通过数值核验不等于没有评分回退。</p>')
+            '† 表示参与比较的评分有匹配回退或降级，完整页数仍保留；通过数值核验不等于没有评分回退。</p>'
+            '<p class="note"><a href="https://github.com/wangbinDL/SynthDoG_Doc/blob/'
+            'e6b9d025da7b6b19efa88cb88cd0e2f59a0fe4cb/synthdog_doc/docs/pilot_stage_work_20261204.md">'
+            '原模型、B、C 在两种预测方式下分别生成多少 token？查看逐项得分、整页数和裁块数。</a></p>')
+
+
+def pilot_real_language_table():
+    """Render the dated B/C analysis, separately from the full benchmark matrix."""
+    path = Path(__file__).resolve().parents[1] / 'docs/pilot_real_language_results_20261204.json'
+    raw = path.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != 'ad37c611fa21f19dc0a01fe12eb84946de40fc235c4a33a8ae15ca246da7b184':
+        raise ValueError('real language results differ from the verified report')
+    scores = json.loads(raw)['results']
+    subsets = ('in_common_recipe', 'nl_pl', 'full')
+    rows = []
+    for arm, label in [('original-v2', '未微调'), ('arm-b-v2', 'B · 仅合成整页'),
+                       ('arm-c-v2', 'C · 合成整页、布局和裁块')]:
+        for stage, how in [('one_stage', '整页直出'), ('two_stage', '预测布局后逐块识别')]:
+            values = scores[arm][stage]
+            rows.append([label, how, *(fmt(values[k]['overall']) for k in subsets)])
+    support = scores['original-v2']['one_stage']['nl_pl']['metric_pages']
+    return ('<details id="pilot-real-language"><summary>多语言真实集：这批合成训练页未包含的荷兰语和波兰语，效果如何？</summary>'
+            '<p>两种语言合计 177 页（荷兰语 89 页、波兰语 88 页）。只按本轮新增的合成整页分组，'
+            '无法据此判断原模型是否见过这些语言。下表是 12 月 4 日原模型、B 和 C 的分组实测。</p>'
+            + table(['模型', '预测方式', '合成训练页覆盖的 20 种语言（1,706 页）',
+                     '荷兰语＋波兰语（177 页）', '真实全集（1,883 页）'], rows, num_cols=(2, 3, 4))
+            + f'<p class="note">177 页中，有文字、公式、表格评分的分别为 {support["text_edit"]}、'
+            f'{support["formula_cdm"]}、{support["table_teds"]} 页。每项先按自己的有效页取平均，三项再等权；'
+            '公式很少，少数页面即可明显改变分组综合分。C 整页直出的 1 个英文页使用了备用匹配，仍在 20 种语言组和全集内。'
+            'B 的两阶段 0.00 是实际拼页为空。结果为事后描述，未计算分组置信区间。</p></details>')
 
 
 def pilot_cross_arm_table(pilot):
@@ -544,15 +651,36 @@ def pilot_cross_arm_table(pilot):
             '† 表示评分存在回退或降级，完整页数仍保留；正常结束不代表识别正确。</p>')
 
 
+def cleaned_empty_cell(result):
+    """A missing counter is different from a measured zero or a direct Markdown input."""
+    value = result.get('empty_after_clean')
+    if result.get('markdown_collection') == 'direct_markdown':
+        return '不适用' if value is None else '待核对'
+    if value is None:
+        return '未记录'
+    outputs = result['prediction_status']
+    if type(value) is not int or not 0 <= value <= outputs.get('ok', 0) + outputs.get('truncated', 0):
+        return '待核对'
+    return value
+
+
 def three_dataset_table(synth, real):
     official_path = D / 'bench/runs/official1651/report.json'
     official = json.loads(official_path.read_text()) if official_path.exists() else {'models': {}}
     rows = []
+    export_rows = []
     for name, model in synth.items():
         if name == 'gt-oracle':
             continue
         pipeline = '版面检测 → 逐块识别' if name in ('MinerU2.5-Pro', 'PaddleOCR-VL-1.6') else '整页 → Markdown'
-        rows.append([f"<b>{e(model['display'])}</b>", e(pipeline), score_cell(official['models'].get(name)),
+        method = e(pipeline)
+        if name == 'Qwen3.5-4B':
+            method += ('<br><span class="note">参考配置 · 8K 输出上限；'
+                       '<a href="#pilot-compare">微调对照用 16K</a></span>')
+        for dataset, report in zip(PILOT_DATASETS, (official['models'], synth, real or {}), strict=True):
+            cohort = '参考榜 · 英文整页 8K' if name == 'Qwen3.5-4B' else '参考榜 · 各模型既有配置'
+            export_score(export_rows, cohort, model['display'], '参考模型', pipeline, dataset, report.get(name))
+        rows.append([f"<b>{e(model['display'])}</b>", method, score_cell(official['models'].get(name)),
                      score_cell(model), score_cell((real or {}).get(name))])
     out = table(['模型', '推理流程', '官方 OmniDocBench · 1651 页 ↑', '多语言合成 · 1980 页 ↑',
                  '多语言真实 · 1883 页 ↑'], rows, num_cols=(2, 3, 4))
@@ -576,7 +704,7 @@ def three_dataset_table(synth, real):
             fallback = sum(result.get('match_fallbacks', {}).values())
             details.append([e(result.get('display', name)), result['pages'],
                             counts.get('ok', 0), counts.get('truncated', 0), failures,
-                            result.get('empty_after_clean', 0), fallback])
+                            cleaned_empty_cell(result), fallback])
         if details:
             out += ('<details><summary>官方集：完整页数、输出截断与评分回退</summary>' +
                     table(['模型', '评测页数', '正常输出', '截断输出', '失败 / 空输出',
@@ -584,11 +712,17 @@ def three_dataset_table(synth, real):
                           details, num_cols=(1, 2, 3, 4, 5, 6)) +
                     '<p class="note">截断页保留已生成内容，失败和空输出页也计入完整评测。'
                     '正常输出仅表示推理正常结束，不表示内容全部识别正确。'
-                    '“清理后变为空白”另行统计原始返回非空、经固定 Markdown 清理后为空的页面，'
-                    '不代表额外的评测页。</p></details>')
+                    '“清理后变为空白”统计正常或截断的返回经 Markdown 清理后为空的页，已包含在前述页数中。'
+                    '直接提交 Markdown 的模型不适用；未记录表示没有取得该计数。</p></details>')
     pilot_path = D / 'portal_src/pilot_qwen35.json'
     pilot = json.loads(pilot_path.read_text()) if pilot_path.exists() else {'runs': []}
-    out += '<h3 id="pilot-compare">Qwen3.5-4B：三组训练 × 两种预测方式</h3>' + pilot_comparison_table(pilot)
+    out += ('<h3 id="pilot-compare">Qwen3.5-4B：三组训练 × 两种预测方式</h3>'
+            '<p>看微调变化，请比较下表中同一种预测方式的原模型和 A、B、C。'
+            '本表统一使用五任务中文指令、16K 输出上限和 64K 上下文；'
+            '上面的参考榜单使用英语整页指令、8K 输出上限和 16K 上下文评测 Qwen3.5-4B。</p>')
+    out += pilot_comparison_table(pilot, export_rows)
+    out += score_download(export_rows)
+    out += pilot_recipe_table(D / 'pilot-20261128', table)
     if pilot.get('progress_snapshot'):
         progress = pilot['progress_snapshot']
         freshness = '状态观测已过期，等待刷新' if progress.get('stale') else '运行状态核验时间'
@@ -600,8 +734,11 @@ def three_dataset_table(synth, real):
     out += ('<p class="note">括号内为相对同种预测方式原始模型的分差。只有数据版本、标注、评分器、'
             '生成设置和页数全部一致且完成核验时才显示分差；尚未完成的项显示“待测”。'
             '两阶段使用模型预测框，不使用标注框。单训练种子的试点不代表多种子稳定性。</p>')
+    out += baseline_effects_table(pilot, D / 'pilot-20261128/eval', table, pilot_delta, PILOT_STAGES)
     out += pilot_stage_comparison_table(pilot)
     out += pilot_cross_arm_table(pilot)
+    out += pilot_real_language_table()
+    out += crop_recall_table(Path(__file__).resolve().parents[1] / 'docs', table)
     reference_path = D / 'portal_src/official_odb_reference.json'
     if reference_path.exists():
         refs = json.loads(reference_path.read_text())
@@ -831,7 +968,6 @@ def build_noreuse(portal):
     dup = load("results/dup_detail_v2.json", {})
     audit = (load("results/audit_v2.json", {}) or {}).get("summary", {})
     excl = load("plan/exclude_eval_v2.stats.json", {})
-    summ = load("plan/plan_v1.summary.json", {})
     idx = json.loads((portal / "p2/noreuse/index.json").read_text(encoding="utf-8"))
     C2 = D / "content_v2"
 
@@ -887,7 +1023,6 @@ def build_noreuse(portal):
     zh_kind = dict(kinds + [("news", "新闻"), ("prose", "书籍正文")])
     ex_txt = "、".join(f"{zh_kind.get(k, k)} {v}" for k, v in ex_n.most_common())
     rel_txt = "、".join(f"{zh_kind.get(k, k)} {v}" for k, v in rel_n.most_common())
-    left = {lg: (summ.get(lg) or {}).get("_left", {}) for lg in langs}
     # samples
     strips_html = []
     for s_ in idx["strips"]:

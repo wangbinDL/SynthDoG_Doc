@@ -2,6 +2,7 @@
 import datetime as dt
 import hashlib
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -9,12 +10,16 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 from pilot_hourly_report import (  # noqa: E402
+    add_official_reference,
+    lookup_missing_job,
     make_report,
+    newer_logged_exposure,
     publish,
     recorded_acceptances,
     render,
     retained_success,
     speed_window,
+    verified_page_exposure,
 )
 
 NOW = dt.datetime(2026, 11, 29, 14, 0, tzinfo=dt.timezone.utc)
@@ -43,6 +48,205 @@ def test_rate_uses_observed_step_not_newer_log_lines():
     value = speed_window(log(), [50, 7817], NOW)
     assert value['seconds_per_step'] == 30
     assert value['remaining_compute_seconds'] == 7767 * 30
+
+
+@pytest.fixture(scope='module')
+def long_training_rows():
+    # Four 60-second saves in the window, plus later records which the watch has not observed.
+    return [str({'loss': '0.1', 'grad_norm': '1', 'global_step/max_steps': f'{n}/7817',
+                 'elapsed_time': f'{n * 18 + n // 500 * 60}s'}) for n in range(100, 2105)]
+
+
+def test_finish_estimate_includes_saves_and_uses_the_observation_time(long_training_rows):
+    s = snapshot(age=240)
+    s['tasks']['train_arm_c']['training_steps'][0] = 2100
+    report = make_report(s, {}, {'c': {'text': '\n'.join(long_training_rows), 'mtime': NOW.timestamp()}}, NOW)
+    rate = report['rate_windows']['c']
+    assert (rate['first_step'], rate['last_step'], rate['seconds_per_step']) == (100, 2100, 18.12)
+    # Use the stored observation, not the later time the HTML was generated.
+    finish = dt.datetime.fromisoformat(s['observed_at']) + dt.timedelta(seconds=(7817 - 2100) * 18.12)
+    local = finish.astimezone(dt.timezone(dt.timedelta(hours=8)))
+    assert rate['projected_training_finish'] == local.isoformat(timespec='minutes')
+    assert f'{local:%m-%d %H:%M}（北京时间）' in report['running'][2][2]
+
+
+@pytest.mark.parametrize('problem', ['gap', 'duplicate', 'reordered', 'clock_reset', 'different_budget'])
+def test_unreliable_long_window_does_not_fall_back_to_last_twenty(long_training_rows, problem):
+    rows = long_training_rows.copy()
+    if problem == 'gap':
+        rows.pop(1000)
+    elif problem == 'duplicate':
+        rows.insert(1000, rows[1000])
+    elif problem == 'reordered':
+        rows[1000], rows[1001] = rows[1001], rows[1000]
+    elif problem == 'clock_reset':
+        rows[1000] = rows[1000].replace('19920s', '1s')
+    else:
+        rows[1000] = rows[1000].replace('/7817', '/9999')
+    assert speed_window({'text': '\n'.join(rows), 'mtime': NOW.timestamp()}, [2100, 7817], NOW) is None
+
+
+@pytest.fixture
+def prefix_inputs(tmp_path):
+    folder = tmp_path / 'audit'
+    folder.mkdir()
+
+    def put(name, obj):
+        raw = json.dumps(obj).encode()
+        (folder / name).write_bytes(raw)
+        return hashlib.sha256(raw).hexdigest()
+
+    previous = NOW - dt.timedelta(minutes=2)
+    training = tmp_path / 'training'
+    training.mkdir()
+    (training / 'platform.latest.json').write_text(json.dumps({'returncode': 0, 'epoch': NOW.timestamp(),
+        'job': {'metadata': {'name': 'training-1', 'uid': 'uid-1'}, 'status': {'phase': 'Running'}}}))
+    train = {'platform': {'phase': 'Running'}, 'rjob': 'training-1', 'run_dir': '/runs/A-run',
+             'training_steps': [75, 20304]}
+    checkpoint = '/assets/A-run/v0/checkpoint-50'
+    counts = {'planned_unique': 204276, 'consumed_unique': 512, 'occurrences': 513, 'supervised_tokens': 800}
+    contract = {'world': 16, 'step': 50, 'training_rjob': 'training-1', 'training_uid': 'uid-1',
+                'checkpoint': checkpoint, 'checkpoint_root': '/assets/A-run', 'output': '/reports/run.json'}
+    source = {'status': 'actual_training_prefix_by_language_verified', 'at': previous.isoformat(),
+              'world': 16, 'per_rank': 800, 'step': 50, 'checkpoint': checkpoint, 'synthetic': counts,
+              'trace_rows': 12800, 'all_supervised_tokens': 12000, 'inputs_sha256': put('inputs.json', contract)}
+    verified = {'status': 'verified_logged_training_inputs_at_50_only', 'at': NOW.isoformat(),
+                'training_uid': 'uid-1', 'synthetic': counts, 'trace_rows': 12800,
+                'phase': 'Succeeded', 'client_exit': 0, 'business_exit': 0,
+                'writer_node': 'node1', 'reader_node': 'node2',
+                'all_supervised_tokens': 12000, 'report_jfs': '/reports/run.json', 'sha256': put('result.json', source)}
+    pin = {'directory': folder.name, 'run_dir': train['run_dir'], 'training_directory': training.name,
+           'verification_sha256': put('verified_host_readback.json', verified)}
+    return pin, train
+
+
+def test_hourly_exposure_remains_at_audited_step_and_separate_from_scores(tmp_path, prefix_inputs):
+    pin, train = prefix_inputs
+    root, out = tmp_path / 'run', tmp_path / 'public'
+    root.mkdir()
+    (tmp_path / 'audit').rename(root / 'audit')
+    (tmp_path / 'training').rename(root / 'training')
+    (tmp_path / 'portal_src').mkdir()
+    (tmp_path / 'portal_src/pilot_qwen35.json').write_text(json.dumps({'synthetic_page_audit': pin}))
+    watch = {'observed_at': NOW.isoformat(), 'tasks': {'train_arm_a_retry2': train}}
+    (root / 'pilot_watch.latest.json').write_text(json.dumps(watch))
+    publish(root, out, NOW)
+    record = json.loads((root / 'hourly_report.latest.json').read_bytes())
+    assert record['verified_finetuned_scores'] == 0
+    assert record['synthetic_page_exposure']['step'] == 50
+    for name in ('latest.md', 'latest.html'):
+        text = (out / name).read_text()
+        assert '第 50 步已实际见过 512 / 204,276' in text
+        assert '513 / 12,800 次（4.01%）' in text
+
+
+@pytest.mark.parametrize('problem', [None, 'prior_changed', 'wrong_run', 'future', 'future_proof', 'same_node',
+                                     'failed', 'wrong_denominator', 'replaced_health', 'visits_exceed_new_rows'])
+def test_newer_trace_extends_this_checkpoint_or_falls_back_to_it(tmp_path, prefix_inputs, problem):
+    saved_pin, train = prefix_inputs
+    stamp = NOW.isoformat()
+    saved = verified_page_exposure(tmp_path, saved_pin, train, stamp)
+    folder = tmp_path / 'trace'
+    folder.mkdir()
+
+    def put(name, doc):
+        raw = json.dumps(doc).encode()
+        (folder / name).write_bytes(raw)
+        return hashlib.sha256(raw).hexdigest()
+
+    step = 80 if problem == 'future' else 64
+    rows = step * 256
+    counts = {'consumed_unique': 600, 'planned_unique': 204276, 'occurrences': 605, 'supervised_tokens': 890}
+    if problem == 'visits_exceed_new_rows':
+        counts['occurrences'] = rows
+    h = {'uid': 'uid-1', 'rjob': 'training-1', 'run_dir': train['run_dir'], 'training_steps': [step, 20304],
+         'healthy_running': True, 'at': stamp}
+    x = {'training_uid': 'uid-1', 'training_job': 'training-1', 'step': step, 'budget': 20304, 'output': '/reports/trace',
+         'previous_sha256': saved['result_sha256'], 'prior_proof_sha256': saved['verification_sha256'],
+         'health': str(folder / 'health.json'), 'health_sha256': put('health.json', h)}
+    r = {'status': 'verified_logged_A_inputs_through_observed_step', 'inputs_sha256': put('inputs.json', x),
+         'step': step, 'budget': 20304, 'world': 16, 'per_rank': step * 16, 'synthetic': counts,
+         'observed_rows': rows + (problem == 'wrong_denominator'), 'all_supervised_tokens': 20000,
+         'prior_result_sha256': 'other' if problem == 'prior_changed' else x['previous_sha256'], 'prior_step': 50,
+         'health_sha256': x['health_sha256'], 'training_rjob': 'training-1', 'training_observed_at': stamp,
+         'training_uid': 'other' if problem == 'wrong_run' else 'uid-1', 'at': stamp}
+    p = {'result_sha256': put('result.json', r), 'cpu_terminal': 'Succeeded', 'released': True,
+         'business_exit': int(problem == 'failed'), 'client_exit': 0,
+         'writer_node': 'node1', 'reader_node': 'node1' if problem == 'same_node' else 'node2',
+         'previous_saved_step': 50, 'verified_step': step, 'training_uid': 'uid-1', 'training_observed_at': stamp,
+         'at': (NOW + dt.timedelta(hours=int(problem == 'future_proof'))).isoformat(), 'rows': rows,
+         'synthetic': counts, 'all_supervised_tokens': 20000, 'jfs': x['output']}
+    pin = {'directory': folder.name, 'verification_sha256': put('verified.json', p)}
+    if problem == 'replaced_health':
+        (folder / 'health.json').write_text('{}')
+    got = newer_logged_exposure(tmp_path, pin, train, saved, stamp)
+    if problem:
+        assert got == saved
+    else:
+        assert (got['step'], got['unique'], got['source_kind']) == (64, 600, 'logged_prefix')
+
+
+@pytest.mark.parametrize('change', ['different_job', 'same_job_other_run', 'ahead_of_snapshot',
+                                    'after_snapshot', 'changed_report', 'changed_proof', 'failed',
+                                    'reused_rjob_name', 'old_cluster_observation'])
+def test_hourly_never_assigns_unverified_or_future_inputs_to_training(tmp_path, prefix_inputs, change):
+    pin, train = prefix_inputs
+    observed_at = NOW
+    if change == 'different_job':
+        train['rjob'] = 'training-2'
+    elif change == 'same_job_other_run':
+        train['run_dir'] = '/new/A-run'
+    elif change == 'ahead_of_snapshot':
+        train['training_steps'][0] = 49
+    elif change == 'after_snapshot':
+        observed_at -= dt.timedelta(seconds=1)
+    elif change == 'failed':
+        train['client_exit'] = '1'
+    elif change in ('reused_rjob_name', 'old_cluster_observation'):
+        path = tmp_path / 'training/platform.latest.json'
+        capture = json.loads(path.read_bytes())
+        if change == 'reused_rjob_name':
+            capture['job']['metadata']['uid'] = 'uid-2'
+        else:
+            capture['epoch'] -= 301
+        path.write_text(json.dumps(capture))
+    else:
+        name = 'result.json' if change == 'changed_report' else 'verified_host_readback.json'
+        with (tmp_path / 'audit' / name).open('a') as stream:
+            stream.write(' ')
+    assert verified_page_exposure(tmp_path, pin, train, observed_at.isoformat()) is None
+
+
+@pytest.mark.parametrize('change', [None, 'other_uid', 'failed_replica', 'wrong_path', 'partial_steps',
+                                    'tampered_terminal', 'unverified'])
+def test_preserved_terminal_keeps_only_its_own_dated_page_count(tmp_path, prefix_inputs, change):
+    pin, train = prefix_inputs
+    train.update(platform={'phase': 'Succeeded'}, training_steps=[20304, 20304], client_exit='0')
+    terminal = {'status': {'phase': 'Succeeded', 'taskStatuses': {'worker': {'succeeded': 2}}},
+                'uid': 'uid-1', 'rjob': train['rjob'], 'run_dir': train['run_dir'],
+                'client_exit': 0, 'observed_at': NOW.isoformat()}
+    if change == 'other_uid':
+        terminal['uid'] = 'other-uid'
+    elif change == 'failed_replica':
+        terminal['status']['taskStatuses']['worker'] = {'succeeded': 1, 'failed': 1}
+    elif change == 'wrong_path':
+        terminal['run_dir'] = '/another/A-run'
+    elif change == 'partial_steps':
+        train['training_steps'][0] -= 1
+    raw = json.dumps(terminal).encode()
+    folder = tmp_path / 'training'
+    (folder / 'terminal.json').write_bytes(raw + (b' ' if change == 'tampered_terminal' else b''))
+    if change != 'unverified':
+        (folder / 'platform_terminal_verified.json').write_text(json.dumps({
+            'status': 'diagnostic_platform_success_released', 'client_gone': True, 'world_size': 16,
+            'uid': terminal['uid'], 'rjob': train['rjob'], 'at': NOW.isoformat(),
+            'terminal_sha256': hashlib.sha256(raw).hexdigest()}))
+    # The platform sample for the old active phase is stale by now.
+    exposure = verified_page_exposure(tmp_path, pin, train, (NOW + dt.timedelta(days=3)).isoformat())
+    if change is None:
+        assert (exposure['step'], exposure['unique']) == (50, 512)
+    else:
+        assert exposure is None
 
 
 @pytest.mark.parametrize('kind', ['old', 'reset', 'nonfinite', 'missing'])
@@ -133,6 +337,140 @@ def test_hourly_archive_is_idempotent_and_preserves_history(tmp_path):
     assert first['file'] in (out / later['file']).read_text()
     assert len(list(out.glob('20*.html'))) == 2
     assert json.loads((root / 'hourly_report.latest.json').read_text())['stale'] is True
+
+
+def test_late_writes_dont_skip_a_clock_hour_or_backfill_missing_hours(tmp_path):
+    root, out = tmp_path / 'run', tmp_path / 'public'
+    root.mkdir()
+    (tmp_path / 'portal_src').mkdir()
+    (tmp_path / 'portal_src/pilot_qwen35.json').write_text('{}')
+    (root / 'pilot_watch.latest.json').write_text(json.dumps(snapshot()))
+    late = NOW + dt.timedelta(minutes=58)
+    first = publish(root, out, late)
+    previous = root / 'hourly_report.latest.json'
+    stamped = json.loads(previous.read_bytes())
+    stamped['generated_at'] = late.astimezone(dt.timezone.utc).isoformat().replace('+00:00', 'Z')
+    previous.write_text(json.dumps(stamped))
+    assert publish(root, out, late + dt.timedelta(minutes=1))['status'] == 'not_due'
+    second = publish(root, out, late + dt.timedelta(minutes=4))
+    third = publish(root, out, late + dt.timedelta(hours=4))
+    assert len(list(out.glob('20*.html'))) == 3
+    assert first['file'] in (out / second['file']).read_text()
+    assert second['file'] in (out / third['file']).read_text()
+
+
+@pytest.fixture
+def reference(tmp_path):
+    root = tmp_path / 'pilot'
+    folder = root / 'ref1'
+    folder.mkdir(parents=True)
+    def put(path, value):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(value))
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    pin = put(folder/'contract.json', {'model': 'm', 'pages': 1651, 'gt_sha256': 'gt'})
+    ident = put(folder/'infer_identity.json', {'name': 'infer-job', 'uid': 'infer-uid',
+                                               'replica': 'replica-0', 'replica_uid': 'replica-uid'})
+    put(root/'official_benchmark_watch.json', {'directory': 'ref1', 'model': 'm', 'display': 'Reference',
+                                               'contract_sha256': pin, 'infer_identity_sha256': ident,
+                                               'infer_worker_host': 'cpu-worker', 'infer_started_at': NOW.isoformat()})
+    obs = {'processed': 80, 'expected': 1651, 'model': 'm', 'contract_sha256': pin,
+           'status_counts': {'ok': 79, 'truncated': 1}, 'phase': 'predicting', 'worker_host': 'cpu-worker',
+           'observed_at': NOW.isoformat().replace('+00:00', 'Z')}
+    put(folder/'inference_progress.json', obs)
+    return root, folder, obs, put
+
+
+def test_reference_progress_is_separate_and_stale_rows_are_dated(reference):
+    root, _, _, _ = reference
+    report = make_report(snapshot(), {}, {}, NOW)
+    count = report['verified_finetuned_scores']
+    assert add_official_reference(root, report, NOW)
+    assert any('80 / 1,651' in r[1] and '正常 79，截断 1' in r[1] for r in report['running'])
+    assert report['verified_finetuned_scores'] == count
+    stale = make_report(snapshot(), {}, {}, NOW)
+    add_official_reference(root, stale, NOW + dt.timedelta(minutes=20))
+    assert not any('参考模型' in r[0] for r in stale['running'])
+    assert any('80 / 1,651' in r[1] and '超过 15 分钟' in r[1] for r in stale['remaining'])
+
+
+@pytest.mark.parametrize('damage', ['count', 'failure', 'registration', 'stopped', 'unknown_count',
+                                    'old_worker', 'no_timezone', 'wrong_published_score'])
+def test_unverified_reference_cannot_add_a_score(reference, damage):
+    root, folder, obs, put = reference
+    if damage == 'count':
+        put(folder/'inference_progress.json', {**obs, 'processed': 1651})
+    elif damage == 'failure':
+        (folder/'infer.client_exit').write_text('1\n')
+    elif damage == 'registration':
+        p = root/'official_benchmark_watch.json'
+        put(p, {**json.loads(p.read_bytes()), 'directory': '../unrelated'})
+    elif damage == 'stopped':
+        put(folder/'inference_progress.json', {**obs, 'phase': 'service_error_stopped'})
+    elif damage == 'unknown_count':
+        put(folder/'inference_progress.json', {**obs, 'status_counts': {'unknown': 80}})
+    elif damage == 'old_worker':
+        put(folder/'inference_progress.json', {**obs, 'worker_host': 'prior-worker'})
+    elif damage == 'no_timezone':
+        put(folder/'inference_progress.json', {**obs, 'observed_at': '2026-11-29T14:00:00'})
+    else:
+        put(folder/'published.json', {'status': 'verified_published', 'summary_sha256': 'wrong'})
+    report = make_report(snapshot(), {}, {}, NOW)
+    add_official_reference(root, report, NOW)
+    assert not any('参考模型' in r[0] for r in report['completed'] + report['running'])
+    assert any('参考模型' in r[0] for r in report['remaining'])
+
+
+@pytest.mark.parametrize('mismatch', ['score', 'healthy', 'web_cell', 'new_job', 'old_terminal',
+                                      'new_score_job', 'failed_after_publication', 'different_raw_output'])
+def test_reference_score_requires_the_same_published_receipt(reference, mismatch):
+    root, folder, obs, put = reference
+    v = {'name': 'm', 'status': 'score_verified', 'overall': 88.237, 'pages': 1651, 'healthy': False}
+    final = {**obs, 'processed': 1651, 'status_counts': {'ok': 1651}, 'phase': 'full_inference_complete'}
+    raw_sha = 'a' * 64
+    put(folder/'inference_progress.json', final)
+    raw_receipt = put(folder/'inference_complete.json', {**final, 'raw_sha256': raw_sha})
+    score = {'status': 'verified', 'contract_sha256': obs['contract_sha256'], 'raw_sha256': raw_sha,
+             'gt_sha256': 'gt', 'models': [v]}
+    digest = put(folder/'score_complete.json', score)
+    put(folder/'score_identity.json', {'name': 'score-job', 'uid': 'score-uid',
+                                        'replica': 'score-0', 'replica_uid': 'score-replica-uid'})
+    for stage, prod in [('infer', raw_receipt), ('score', digest)]:
+        ident = json.loads((folder/f'{stage}_identity.json').read_bytes())
+        put(folder/f'{stage}_terminal.json', {**ident, 'phase': 'Succeeded', 'product_sha256': prod})
+        for kind in ('business', 'client'):
+            (folder/f'{stage}.{kind}_exit').write_bytes(b'0\n')
+    receipt = {'status': 'verified_published', 'http_status': 200, 'summary_sha256': digest,
+               'cells': ['Reference', 'OCR', '88.24 †', '72.00', '71.00']}
+    put(folder/'published.json', receipt)
+    table = root.parent/'bench/runs/official1651/report.json'
+    put(table, {'provenance': {'gt_sha256': 'gt'}, 'models': {'m': {**v, 'verification': {'sha256': digest}}}})
+    report = make_report(snapshot(), {}, {}, NOW)
+    add_official_reference(root, report, NOW)
+    assert any('88.24 †' in r[1] for r in report['completed'])
+    assert report['verified_finetuned_scores'] == 0
+    changed = json.loads(table.read_bytes())
+    if mismatch == 'score':
+        changed['models']['m']['overall'] = 90
+    elif mismatch == 'healthy':
+        changed['models']['m']['healthy'] = True
+    elif mismatch == 'web_cell':
+        put(folder/'published.json', {**receipt, 'cells': ['Reference', 'OCR', '88.24', '72.00', '71.00']})
+    elif mismatch in ('new_job', 'new_score_job', 'old_terminal'):
+        name = {'new_job': 'infer_identity', 'new_score_job': 'score_identity', 'old_terminal': 'infer_terminal'}[mismatch]
+        path = folder / (name + '.json')
+        put(path, {**json.loads(path.read_bytes()), 'uid': 'other-uid'})
+    elif mismatch == 'failed_after_publication':
+        (folder/'score.business_exit').write_bytes(b'1\n')
+    elif mismatch == 'different_raw_output':
+        # All inference-side records agree on new predictions, but the score still used the old ones.
+        new_digest = put(folder/'inference_complete.json', {**final, 'raw_sha256': 'b' * 64})
+        path = folder/'infer_terminal.json'
+        put(path, {**json.loads(path.read_bytes()), 'product_sha256': new_digest})
+    put(table, changed)
+    fresh = make_report(snapshot(), {}, {}, NOW)
+    add_official_reference(root, fresh, NOW)
+    assert not any('参考模型' in r[0] for r in fresh['completed'])
 
 
 def test_public_page_escapes_data_and_uses_light_utf8():
@@ -468,6 +806,58 @@ def test_unavailable_platform_preserves_bound_history_hint_without_promoting_suc
                    for row in report['completed'])
     row = next(row for row in report['running'] if row[0].startswith('B：'))
     assert row[1] == '已有与本次训练匹配的验收记录；平台终态本次未取到，待核对'
+
+
+@pytest.mark.parametrize('case', ['confirmed', 'unconfirmed', 'changed_receipt', 'new_attempt', 'short_tail'])
+def test_hourly_acceptance_omitted_from_truncated_batch(historical_acceptance, case):
+    s, config, ledger, _, pilot, receipts = historical_acceptance
+    s['tasks']['train_arm_b']['platform'] = {'phase': 'Succeeded'}
+    job = s['tasks']['accept_arm_b']['rjob']
+    if case == 'changed_receipt':
+        Path(config['actions']['accept_arm_b']['completion']).write_text('{}')
+    if case == 'new_attempt':
+        s['tasks']['accept_arm_b_retry1'] = {'rjob': 'ws-new-acceptance', 'platform': {'phase': 'Pending'}}
+    tail = bounded_stderr('ob.brainpp.cn "ws-clipped-job" not found',
+                          not_found_line(s['tasks']['eval_arm_b_retry1']['rjob']))
+    s['platform_query_error'] = {'returncode': 1, 'stderr': tail if case != 'short_tail' else tail[:-1]}
+    original = json.loads(json.dumps(s))
+    calls = []
+
+    def confirm(name):
+        calls.append(name)
+        return None if case == 'unconfirmed' else {'job': name, 'result': 'NotFound'}
+
+    projected, evidence = retained_success(s, config, ledger, NOW, confirm)
+    report = make_report(projected, pilot, {}, NOW, receipts)
+    completed = any(row[0].startswith('B：') and row[0].endswith('训练') for row in report['completed'])
+    assert completed == (case == 'confirmed')
+    assert calls == ([job] if case in ('confirmed', 'unconfirmed') else [])
+    if completed:
+        assert evidence['accept_arm_b']['direct_not_found'] == {'job': job, 'result': 'NotFound'}
+        assert not any(row[0].startswith('B：') for row in report['running'])
+    assert s == original
+
+
+@pytest.mark.parametrize('case', ['collected', 'wrong_job', 'forbidden', 'mixed', 'running', 'timeout'])
+def test_direct_lookup_requires_a_single_exact_notfound(monkeypatch, case):
+    job = 'ws-pilot-accept-b'
+    missing = not_found_line(job).encode()
+    outputs = {'collected': (1, b'', missing), 'wrong_job': (1, b'', not_found_line('ws-other').encode()),
+               'forbidden': (1, b'', b'Forbidden\n'), 'mixed': (1, b'', missing + b'Forbidden\n'),
+               'running': (0, b'rjob/' + job.encode(), b'')}
+
+    def run(argv, **kwargs):
+        assert argv == ['brainctl', 'get', 'rjob', job, '-n', 'shai-core', '-o', 'name']
+        if case == 'timeout':
+            raise subprocess.TimeoutExpired(argv, kwargs['timeout'])
+        return subprocess.CompletedProcess(argv, *outputs[case])
+
+    monkeypatch.setattr(subprocess, 'run', run)
+    evidence = lookup_missing_job(job)
+    if case == 'collected':
+        assert evidence['job'] == job and evidence['stderr_sha256'] == hashlib.sha256(missing).hexdigest()
+    else:
+        assert evidence is None
 
 
 @pytest.mark.parametrize('case', ['new_train', 'new_accept', 'changed_receipt', 'wrong_arm',

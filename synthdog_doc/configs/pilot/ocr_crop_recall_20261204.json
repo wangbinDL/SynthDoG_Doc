@@ -1,0 +1,33 @@
+{
+  "protocol": "pilot_ocr_crop_recall_v1",
+  "fixed_before_measuring_at": "2026-12-03T21:39:40.908041+00:00",
+  "contract_sha256": "6685af692b116d151fc7be3796d6949693ea3a74cd21c12d4f59e0743d2001c7",
+  "datasets": {
+    "official": 1651,
+    "synthetic": 1980
+  },
+  "target_to_request": {
+    "text_block": "text",
+    "equation_isolated": "formula",
+    "table": "table"
+  },
+  "thresholds": [
+    0.5,
+    0.75
+  ],
+  "audits": {
+    "arm-b-v2": {
+      "report": "B-saved-output-audit-20261202-v2.json",
+      "sha256": "d48bf21bee77adc13568904778c856aca794c8bd05e588cb6adc563b2a8888cc"
+    },
+    "original-v2": {
+      "report": "original-saved-output-audit-20261202-v2.json",
+      "sha256": "0298a68ce0690a453c4893029509ae62c15b433ea131d6393ded39c10ac2bfe6"
+    },
+    "arm-c-v2": {
+      "report": "C-saved-output-audit-20261202-v3.json",
+      "sha256": "67fd1420eba8521a1cd1f99cf12da34093a11dec18b3b93c820117384f7351fc"
+    }
+  },
+  "rule": "Recall of nonignored visible target regions, matched one-to-one on each page within the recognition task, at two IoU thresholds. Truth bounds enclosing each polygon, intersected with the page. Predictions are the saved recognition requests replayed with the original parser, index, filter and 4-pixel padding. One crop cannot credit two objects at a threshold. Keep empty and truncated outputs. Record off-page exclusions. This is not a full layout or transcription score; no precision or claims on real multilingual pages."
+}
