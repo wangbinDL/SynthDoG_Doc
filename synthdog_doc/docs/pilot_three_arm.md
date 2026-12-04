@@ -1,5 +1,7 @@
 # Qwen3.5-4B 三组试点
 
+[12 月 4 日 08:05 阶段成绩与结论](pilot_three_arm_snapshot_20261204_0805.md)按整页直出和预测布局后识别并排列出三套评测，区分 A 的待测项和 B 的实测零分；后续成绩见[实时评测表](https://mmdata-wb.iap.platform.shaipower.com/docintel/synthdog-doc/benchmark.html#pilot-compare)。
+
 本轮比较完整数据配方。三组均从原始 `Qwen3.5-4B`（非 `-Base`）初始化，分别使用：
 
 | 组 | 数据 |
