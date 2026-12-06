@@ -1,0 +1,31 @@
+{
+  "defined_before_reading_subgroup_scores_at": "2026-12-03T21:25:00.569523+00:00",
+  "split": "real",
+  "groups": {
+    "in_common_recipe": 1706,
+    "nl_pl": 177
+  },
+  "outside_languages": [
+    "nl",
+    "pl"
+  ],
+  "outside_language_pages": {
+    "nl": 89,
+    "pl": 88
+  },
+  "real_manifest_sha256": "4b52811438733cd102bd39480956bde365e7da080463ef1e3f01ee50210f5d9c",
+  "recipe_mix_sha256": "7f0339772fef20fb3de5a33a14c885fda70d989599ed11223b8fe12709a1e661",
+  "frozen_contract_sha256": "6685af692b116d151fc7be3796d6949693ea3a74cd21c12d4f59e0743d2001c7",
+  "score_receipts": {
+    "original-v2": "fd9403a7a95818dbcd098051aba63bb5cf5903f95af2e7f5c0e74a6fd2d79f98",
+    "arm-b-v2": "b5e45a1e182fed75403eaa70b82fca41b8daff741f28795553d7ef98cca85681",
+    "arm-c-v2": "a1c8da379fbddeceef14388187a6f51c5669631a0d5561632dcca896402e6f81"
+  },
+  "metrics": [
+    "text_edit",
+    "formula_cdm",
+    "table_teds"
+  ],
+  "overall": "100*(1-text_edit+formula_cdm+table_teds)/3; components are averaged within the subgroup, missing components => null; every available scored page in each component retained",
+  "scope": "Post hoc description for two prespecified groups on real benchmark pages; groups refer only to the 204,276 new synthetic training pages. Include all pages, including fallbacks and truncated or empty predictions. No language-ranking, training-cause, zero-shot or significance claims. Use the same partition for the final A checkpoint."
+}

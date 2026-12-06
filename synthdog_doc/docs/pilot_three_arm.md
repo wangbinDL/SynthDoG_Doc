@@ -1,5 +1,9 @@
 # Qwen3.5-4B 三组试点
 
+三组训练均已完成。[最终分数与配方间 18 项配对差值](pilot_final_comparison.md)（[门户打印版](https://mmdata-wb.iap.platform.shaipower.com/docintel/synthdog-doc/pilot-progress/final-comparison.html)）列出了正式成绩。[模型对比与同页实例](https://mmdata-wb.iap.platform.shaipower.com/docintel/synthdog-doc/pilot-progress/model-comparison.html)按官方、合成和真实三套评测切换，可在同一页比较八个参考模型和试点底座、A/B/C 的整页与两阶段输出。[全量训练用量](pilot_training_inputs_abc_20261206.md)区分三组共用的 204,276 张合成页、补齐批次的重复读取及裁块。
+
+[12 月 4 日 08:05 阶段成绩与结论](pilot_three_arm_snapshot_20261204_0805.md)按整页直出和预测布局后识别并排列出三套评测，区分 A 的待测项和 B 的实测零分；后续成绩见[实时评测表](https://mmdata-wb.iap.platform.shaipower.com/docintel/synthdog-doc/benchmark.html#pilot-compare)。
+
 本轮比较完整数据配方。三组均从原始 `Qwen3.5-4B`（非 `-Base`）初始化，分别使用：
 
 | 组 | 数据 |
@@ -8,22 +12,31 @@
 | B | 共同合成整页 |
 | C | 共同合成整页 + 合成页布局 + 文本/公式/表格裁块 |
 
-合成输入初筛：208,980 页中保留 205,142 页；最终数量须以审计和冻结清单为准。
+合成输入初筛：208,980 页中保留 205,142 页，冻结清单最终收录 204,276 张共同合成整页。
+见[按 20 种语言或书写体系、9 类文档拆分的实际页数](pilot_page_mix_20261203.md)。合成评测另有荷兰语、波兰语各 90 页，[合成语言分组](https://mmdata-wb.iap.platform.shaipower.com/docintel/synthdog-doc/benchmark.html#pilot-synthetic-language)列出底座与三组配方的结果。
+同样两种语言在真实评测集有 177 页，见[真实语言分组](https://mmdata-wb.iap.platform.shaipower.com/docintel/synthdog-doc/benchmark.html#pilot-real-language)。两个子集均未计算分组置信区间。
 三组共同整页由整页/布局可用性、评测重合排除和同任务去重共同确定，三组页 ID 集合必须完全一致。
 裁块来自合成数据已有的布局坐标，推理时的二阶段评测只能使用模型预测框，不读取标注框。
+[评测页的三组配方表](https://mmdata-wb.iap.platform.shaipower.com/docintel/synthdog-doc/benchmark.html#pilot-training-data)列出各组的真实样本、合成整页、布局标注和三类裁块。每组训练一次，同一份最终权重分别做整页直出和预测框拼页。
+[B/C 实际读取与监督 token 分布（12 月 4 日快照）](pilot_training_inputs_bc_20261204.md)按语言、文档类型和训练任务拆分；[实时用量表](https://mmdata-wb.iap.platform.shaipower.com/docintel/synthdog-doc/pilot-progress/training-inputs.html)已收录 A/B/C 三组。
 本轮不扩大正式合成生产。
+
+[八个参考模型的三套实测结果](official_reference_20261204.md)已齐全。原始 OmniDocBench 上，参考配置的 Qwen3.5-4B（英文整页提示、8K 输出）为 85.59；本试点以同配置的未微调模型（中文任务提示、16K 输出）计算增益，整页直出为 81.73，两阶段为 44.84。
 
 已核验的结果：[B 组完整六项评测与公式诊断（2026-11-30）](pilot_arm_b_results_20261130.md)、
 [C 组完整六项评测及 C−B 对照（2026-12-02）](pilot_arm_c_results_20261202.md)。
+[同一权重两种预测的生成量对照](pilot_stage_work_20261204.md)列出原模型、B、C 在三套评测上的实际输入条数、输出 token 和得分。C 在真实集直出为 85.18，预测框拼页为 82.76；后者生成的 token 是前者的 2.27 倍。
+[二阶段到底找对了多少标注区域](pilot_crop_recall_a_20261206.md)单列底座和三组最终权重的裁块定位召回率，分别列出正文、行间公式和表格；它与端到端识别分数分开。
 C 的训练消费与最终权重验收另见[C 训练验收快照](pilot_arm_c_acceptance_20261202.md)。
-当前微调评分完成 **12/18**，B/C 各六项，原模型六项基线另计；A 的最终训练及六项评测仍未完成。
+截至 2026-12-04 05:50（北京时间），微调评分完成 **12/18**：B/C 各六项，A 在 16 张 H800 上训练，已到 13,176 / 20,304 步。原模型六项基线另计。后续结果见[三套评测的同配置对照表](https://mmdata-wb.iap.platform.shaipower.com/docintel/synthdog-doc/benchmark.html#pilot-compare)，可直接下载 CSV。
 
-新 A16 重训已完成[前 2,000 步输入核验（2026-12-01）](pilot_a16_prefix_audit_20261201.md)：
-512,000 个消费实例与冻结清单及读取顺序匹配。这项输入检查不等于完整训练或模型效果验收。
+[相对 16K 原模型的分差与配对区间](https://mmdata-wb.iap.platform.shaipower.com/docintel/synthdog-doc/benchmark.html#pilot-vs-original)可用于查看微调收益。多语言真实集的一阶段整页直出，B 比原模型高 3.60 分（95% 区间 +0.88～+6.30），C 高 3.89 分（+1.33～+6.40）。这两项都只反映本次评测样本的不确定性。判断 C 与 B 的差别要看[两组直接配对](https://mmdata-wb.iap.platform.shaipower.com/docintel/synthdog-doc/benchmark.html#pilot-cross-arm)：同一项 C−B 为 +0.29 分（−1.79～+2.44），目前分不出胜负。
+
+历史快照（12 月 4 日）：当时 A 的训练用量已逐条核到第 **13,000** 步：实际见过 **130,492 / 204,276 张不同合成页（63.88%）**，比[第 12,500 步](pilot_a16_prefix_12500_20261204.md)多 5,047 张。同期 3,328,000 次训练读取中，合成整页为 130,495 次（3.92%）；监督输出 token 为 139,242,373 / 1,555,138,136（8.95%）。此后训练完成，最终用量见文首链接。[最新小时快照](https://mmdata-wb.iap.platform.shaipower.com/docintel/synthdog-doc/pilot-progress/latest.html)分列两者；[按 20 种语言及 9 类文档拆分的第 13,000 步明细](pilot_a16_prefix_13000_cells.csv)保留这次观测。
 
 2026-12-02（UTC+8）本轮记录汇总：A 训练采样于 12:58:45，C−B 配对任务已于 12:43:30 成功结束。
 
-| 组 | 当前状态 | 已完成训练步 | 存点与评测 |
+| 组 | 12 月 2 日观测状态 | 当时已完成训练步 | 当时的存点与评测 |
 |---|---|---:|---|
 | A | 16 H800，从原始模型完整重训 | 5,014/20,304 | checkpoint-5000 局部检查通过；六项评测待最终验收 |
 | B | 完训，资源已释放 | 798/798 | checkpoint-798 最终验收与六项评测完成 |
@@ -61,6 +74,33 @@ C 的最终权重、全量消费、预测、三套评分任务均分别通过身
 每组均为 128 个分片；补齐实例分别为 177、12、68 个。A 中真实五任务过滤后共
 4,993,371 个实例；C 中包含文本裁块 1,510,525、公式裁块 37,338、表格裁块 44,669，
 以及布局与整页 Markdown 各 204,276 个实例。实例数不能当作互不重复的页面数。
+
+A 中原有五项任务各从 1,000,000 条开始。下表按最终配方计数，不含新增合成页或批次补齐。
+
+| 原有真实任务 | 未进入 A | 进入 A 配方 |
+|---|---:|---:|
+| 文字 | 2 | 999,998 |
+| 公式 | 0 | 1,000,000 |
+| 表格 | 4,524 | 995,476 |
+| 布局 | 646 | 999,354 |
+| 整页 Markdown | 1,457 | 998,543 |
+| 合计 | 6,629 | 4,993,371 |
+
+这五项可由 A 的冻结清单 `recipes_remixed.json` 的真实来源审计（`source_status_counts`）
+与最终任务计数分别求得。A 的整页任务合计 1,202,819 条，扣除 204,276 张新增合成整页，
+得到 998,543 条真实整页。合成页初筛另外计数：208,980 张候选中有 1,800 张与评测清单里的页同名，
+8 张在已知命中真实评测文本片段的页名名单中，2,030 张没有 Markdown；每页只计首个筛除原因。同名不等于图像相同。余下 205,142 张中，
+866 张未进入三组共同配方。合成评测与训练仍共享部分模板和内容来源，不能据此断言二者完全独立。
+
+[逐页对照](pilot_common_page_screen_20261204.json)显示，这 866 张都是报纸页。638 张仅整页 Markdown
+超过训练答案上限，227 张仅布局 JSON 超过上限，1 张两者均超限（638＋227＋1＝866）。
+三组共用相同的合成整页集合，因而这 227 张虽然整页 Markdown 通过了筛选，也没有进入只学整页的 B。
+上限为每条监督答案 8,192 token，按训练分词器编码后加 2 计数；与评测生成的 16K 上限是两个设置。
+[核查脚本](../scripts/pilot_common_page_screen.py)按同一页的图像摘要核对两种任务，逐组对照冻结清单，
+再与全部语言和文类的留存、剔除计数核对。这些数字衡量入选资格，不测量布局或识别效果。
+
+这些是配方中的样本量；当前 A 已读的合成页数见[小时进度](https://mmdata-wb.iap.platform.shaipower.com/docintel/synthdog-doc/pilot-progress/latest.html)。
+
 来源为版本化 JFS 路径 `pilot-20261128-v1/recipes_v1/MANIFEST.json`；冻结清单产出后，
 仍须通过下述最终文件验收与训练准入检查才能开训。
 
@@ -640,13 +680,19 @@ python3 synthdog_doc/scripts/freeze_pilot_eval.py \
 `activate_queue_retry.py` 可以接续已准备并核查过的排队重试。它要求原客户端明确超时、原任务身份吻合且从未开训，先使旧入口失效并确认旧请求已释放，再把新训练动作及其验收绑定增量加入现有监视器。其它组和评测配置保持原值；运行中的训练不能进入此流程。绑定文件和所需程序均校验摘要。恢复为单次操作，中途失败保留意图、备份和平台证据，须核对现场后再处理；不能把重试登记成功当成已经拿到 GPU 或训练完成。
 
 
-`pilot_hourly_report.py` 由现有门户刷新链调用，每满一小时保存一份三表快照到
-`pilot-progress/latest.html`（文字版 `latest.md`），时间戳文件保留历史并链接上一份。
+`pilot_hourly_report.py` 由现有门户刷新链调用，在北京时间每个自然小时的第一次刷新时保存三表快照到
+[`pilot-progress/latest.html`](https://mmdata-wb.iap.platform.shaipower.com/docintel/synthdog-doc/pilot-progress/latest.html)（同目录有文字版 `latest.md`）。时间戳文件保留历史并链接上一份；服务停机时不补写没有观测的小时。
 快照注明实际观测时间；当前状态仍以评测主页最新观测为准。剩余时间只由本组
 最近 20 个连续训练步推算，观测或日志超过五分钟、缺步、计时倒退或非有限数值时不报估计；
 计时窗口可能包含保存停顿，不能解释为纯计算速度；排队、后续保存和验收评测耗时未另行估计。
 脚本不提交或停止任务，复用已有监视器，
 不保证唤醒主会话，也不代替主会话的小时汇报与结果分析。
+
+如有参考模型正在补测官方 1,651 页，小时表另列该模型的观测时间和已记录页数。
+截断、失败、空输出与拒答均保留，不把已记录数当作成功数。仅在官方集、模型、评分文件、
+参考表和网页实际显示的分数一致后，才报告参考分数。参考模型及原模型基线都不计入三组微调的 18 项。
+
+小时表另列三组之间的配对比较：C−B、A−B、A−C 各有六项（三个评测集 × 两种推理方式）。每对使用同一批评测页，待两组最终模型的分数和该对六项比较都发布并核验后，才在「已完成」中列出；尚缺的比较保留在「剩余」。18 个微调评分和 18 项组间比较分别计数。
 
 小时报告对已被平台回收的任务核验保存的成功证据：最新观测须为精确 NotFound，
 任务身份、退出码、日志和产物摘要均须与原记录一致，才能在报告中保留完成状态。

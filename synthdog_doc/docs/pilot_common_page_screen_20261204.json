@@ -1,0 +1,36 @@
+{
+  "common_pages_each_arm": 204276,
+  "eligible_after_first_screen": 205142,
+  "excluded_by_document_type": {
+    "newspaper": 866
+  },
+  "excluded_ids_sha256": "e57db115e84ffdd1a2e94ac78dd1a5ffee2d53218416e3418b710792899f6723",
+  "excluded_pairs": [
+    {
+      "layout": "answer_exceeds_8192",
+      "markdown": "answer_exceeds_8192",
+      "pages": 1
+    },
+    {
+      "layout": "ready",
+      "markdown": "answer_exceeds_8192",
+      "pages": 638
+    },
+    {
+      "layout": "answer_exceeds_8192",
+      "markdown": "ready",
+      "pages": 227
+    }
+  ],
+  "inputs": {
+    "mix": "7f0339772fef20fb3de5a33a14c885fda70d989599ed11223b8fe12709a1e661",
+    "page_mix_program": "e7d0d1c7c35b550126ee8de8fde1b0ec808b9c57ca0028696ff9e23346c1ee41",
+    "plan": "e8e220d88adac459aca3c6b73815ea5a0e1639e8bb99e96992a825deaf73f271",
+    "program": "421e9107708bd771af5098b2685740e6126dbe92e3355f5824eb8c18fa577bf2",
+    "recipe": "9b2745881a0c7cb0764602821bdb9e6256e9c9c547d2580b88422298eb943f5a",
+    "remix": "b8a9362a8b99647244efc79b1610256f1327e4afb4dab9d05a203114fefcdeb0"
+  },
+  "not_in_common": 866,
+  "output_token_limit": 8192,
+  "scope": "Final unpadded common recipe, after initial synthetic screening. Reasons are per page and task. A ready target passed both source and later candidate selection; no claim about recognition quality."
+}
