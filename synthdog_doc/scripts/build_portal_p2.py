@@ -18,6 +18,7 @@ from pilot_baseline_effects import baseline_effects_table
 from pilot_crop_localization_panel import crop_recall_table
 from pilot_live_progress import display_time
 from pilot_recipe_table import pilot_recipe_table
+from pilot_score_components import score_component_panel
 
 D = Path("/data/synthdog-doc")
 PAGES = [("p2.html", "第二阶段总览"), ("languages.html", "语言扩展"), ("datapool.html", "数据池"),
@@ -394,7 +395,7 @@ def pilot_delta(result, reference):
     return scores[0] - scores[1]
 
 
-def export_score(rows, cohort, model, recipe, inference, dataset, record):
+def export_score(rows, cohort, model, recipe, inference, dataset, record, components=None):
     """Append the measured value, including zero; never export an unverified trial score."""
     name, pages = SCORE_DATASETS[dataset]
     value = record.get('overall') if record else None
@@ -407,8 +408,10 @@ def export_score(rows, cohort, model, recipe, inference, dataset, record):
         flag = ('否' if health is True else '是' if health is False else '未记录')
     elif record and record.get('status') in ('verified', 'score_verified'):
         raise ValueError(f'published score missing: {model}/{dataset}')
-    rows.append((cohort, model, recipe, inference, name, pages, '已测' if value is not None else '待测',
-                 value, flag))
+    row = (cohort, model, recipe, inference, name, pages, '已测' if value is not None else '待测', value, flag)
+    rows.append(row)
+    if components is not None:
+        components.append((row, record))
 
 
 def score_download(rows):
@@ -428,7 +431,7 @@ def score_download(rows):
             '评分回退或降级单列。CSV 保留原始精度，网页显示两位小数。</p>')
 
 
-def pilot_comparison_table(pilot, export_rows=None):
+def pilot_comparison_table(pilot, export_rows=None, components=None):
     """Keep the two inference chains and their original-model baselines separate."""
     baselines = pilot.get('baselines', {})
     rows = []
@@ -441,7 +444,7 @@ def pilot_comparison_table(pilot, export_rows=None):
             if export_rows is not None:
                 export_score(export_rows, '试点 · 中文指令 16K', 'Qwen3.5-4B', recipe,
                              PILOT_STAGES[stage], dataset,
-                             result if result and result.get('status') == 'verified' else None)
+                             result if result and result.get('status') == 'verified' else None, components)
             if not result or result.get('status') != 'verified':
                 values.append('<span class="note">待测</span>')
                 continue
@@ -677,6 +680,7 @@ def three_dataset_table(synth, real):
     official = json.loads(official_path.read_text()) if official_path.exists() else {'models': {}}
     rows = []
     export_rows = []
+    components = []
     for name, model in synth.items():
         if name == 'gt-oracle':
             continue
@@ -687,7 +691,7 @@ def three_dataset_table(synth, real):
                        '<a href="#pilot-compare">微调对照用 16K</a></span>')
         for dataset, report in zip(PILOT_DATASETS, (official['models'], synth, real or {}), strict=True):
             cohort = '参考榜 · 英文整页 8K' if name == 'Qwen3.5-4B' else '参考榜 · 各模型既有配置'
-            export_score(export_rows, cohort, model['display'], '参考模型', pipeline, dataset, report.get(name))
+            export_score(export_rows, cohort, model['display'], '参考模型', pipeline, dataset, report.get(name), components)
         rows.append([f"<b>{e(model['display'])}</b>", method, score_cell(official['models'].get(name)),
                      score_cell(model), score_cell((real or {}).get(name))])
     out = table(['模型', '推理流程', '官方 OmniDocBench · 1651 页 ↑', '多语言合成 · 1980 页 ↑',
@@ -695,7 +699,8 @@ def three_dataset_table(synth, real):
     out += ('<p><a href="pilot-progress/model-comparison.html"><b>打开模型对比与同页实例 →</b></a> '
             '切换三套评测集，比较八个参考模型、Qwen 原模型及 A/B/C 的真实输出，'
             '在同一张图上查看标注或各配方实际送去识别的框。</p>')
-    if (D / 'portal/pilot-progress/final-comparison.html').is_file():
+    final_report_available = (D / 'portal/pilot-progress/final-comparison.html').is_file()
+    if final_report_available:
         out += ('<p id="pilot-final-report"><a href="pilot-progress/final-comparison.html">'
                 '三组最终成绩单：48 项实测分、18 项配方差值与使用建议（可打印） →</a></p>')
     out += ('<p class="note">三列分别在各自完整评测集上打分，均为 0–100 综合分。'
@@ -734,10 +739,15 @@ def three_dataset_table(synth, real):
             '<p>看微调变化，请比较下表中同一种预测方式的原模型和 A、B、C。'
             '本表统一使用五任务中文指令、16K 输出上限和 64K 上下文；'
             '上面的参考榜单使用英语整页指令、8K 输出上限和 16K 上下文评测 Qwen3.5-4B。</p>')
-    out += pilot_comparison_table(pilot, export_rows)
+    out += pilot_comparison_table(pilot, export_rows, components)
     out += score_download(export_rows)
+    out += score_component_panel(components, SCORE_DATASETS, PILOT_STAGES['one_stage'], pilot_delta, table)
     out += pilot_recipe_table(D / 'pilot-20261128', table)
-    if pilot.get('progress_snapshot'):
+    if final_report_available and len(export_rows) == 48 and all(row[6] == '已测' for row in export_rows):
+        out += ('<p class="note">三组训练和三套评测均已完成。'
+                '<a href="pilot-progress/training-inputs.html">查看最终训练用量</a> · '
+                '<a href="pilot-progress/latest.html">结项记录与历史小时报告</a></p>')
+    elif pilot.get('progress_snapshot'):
         progress = pilot['progress_snapshot']
         freshness = '状态观测已过期，等待刷新' if progress.get('stale') else '运行状态核验时间'
         out += f'<p class="note">{e(freshness)}：{e(display_time(progress["observed_at"]))}。步数到顶后仍须通过存点与数据消费验收。</p>'
