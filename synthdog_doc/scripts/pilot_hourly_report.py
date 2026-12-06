@@ -425,7 +425,8 @@ def render(report, previous=None):
     sections = [('已完成', ['任务', '结果'], report['completed'] + score_rows),
                 ('进行中', ['任务', '当前进度', '预计完成时间'], report['running']),
                 ('剩余', ['任务', '前置条件', '预计耗时'], report['remaining'])]
-    title = 'Qwen3.5-4B 试点小时进度'
+    final = bool(report.get('final_document_sha256'))
+    title = 'Qwen3.5-4B 试点已完成' if final else 'Qwen3.5-4B 试点小时进度'
     intro = (f"观测时间：{display_time(report['observed_at'])}；生成时间：{display_time(report['generated_at'])}。"
              f"微调评分已核验 {report['verified_finetuned_scores']} / 18 项。")
     if 'verified_recipe_comparisons' in report:
@@ -437,10 +438,14 @@ def render(report, previous=None):
                   '— 表示该项尚无可核验分数，† 表示评分有匹配回退或指标降级。')
     body = '<h1>' + title + '</h1><p>' + html.escape(intro) + '</p>'
     body += '<p><a href="../benchmark.html#pilot-compare">返回评测主页</a>'
+    if final:
+        body += ' · <a href="final-comparison.html">最终成绩单与配方差值</a> · <a href="model-comparison.html#examples">同页模型实例</a>'
     if previous:
         body += ' · <a href="' + html.escape(previous, quote=True) + '">上一份小时快照</a>'
     body += '</p>'
     markdown = '# ' + title + '\n\n' + intro + '\n'
+    if final:
+        markdown += '\n[最终成绩单与配方差值](final-comparison.html) · [同页模型实例](model-comparison.html#examples)\n'
     for name, headers, rows in sections:
         body += '<h2>' + name + '</h2><div class="scroll"><table><tr>'
         body += ''.join('<th>' + html.escape(x) + '</th>' for x in headers) + '</tr>'
@@ -734,7 +739,18 @@ def newer_logged_exposure(root, pin, train, saved, observed_at):
         return saved
 
 
-def publish(root, out, now=None, lookup_missing=None):
+def final_document_digest(out, receipt):
+    """Require the browser-verified final HTML and the matching signed Markdown at the portal."""
+    proof = json.loads(receipt.read_bytes())
+    document = out / 'final-comparison.md'
+    if (proof.get('status') != 200 or proof.get('downloaded_the_signed_markdown') is not True
+            or proof.get('html_sha256') != file_sha(out / 'final-comparison.html')
+            or proof.get('markdown_sha256') != file_sha(document)):
+        raise ValueError('final report does not match its browser verification')
+    return proof['markdown_sha256']
+
+
+def publish(root, out, now=None, lookup_missing=None, *, final_receipt=None):
     now = now or dt.datetime.now(dt.timezone.utc)
     if now.tzinfo is None:
         raise ValueError('report time must include timezone')
@@ -743,6 +759,15 @@ def publish(root, out, now=None, lookup_missing=None):
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         receipt = root / 'hourly_report.latest.json'
         last = json.loads(receipt.read_text()) if receipt.exists() else None
+        final_sha = final_document_digest(out, final_receipt) if final_receipt else None
+        if last and last.get('final_document_sha256'):
+            if ((final_sha and final_sha != last['final_document_sha256'])
+                    or file_sha(out / 'latest.html') != last['html_sha256']
+                    or file_sha(out / last['file']) != last['html_sha256']
+                    or file_sha(out / 'latest.md') != last['closing_markdown_sha256']
+                    or file_sha((out / last['file']).with_suffix('.md')) != last['closing_markdown_sha256']):
+                raise ValueError('different final report or closing snapshot')
+            return {'status': 'final_snapshot_already_published', 'file': last['file']}
         if last:
             previous = aware_time(last['generated_at'])
             age = (now - previous).total_seconds()
@@ -751,7 +776,7 @@ def publish(root, out, now=None, lookup_missing=None):
             # The publisher checks every few minutes. Starting each hour from the last actual
             # write lets this delay accumulate until an entire clock hour has no snapshot.
             next_hour = previous.astimezone(LOCAL).replace(minute=0, second=0, microsecond=0) + dt.timedelta(hours=1)
-            if (now < next_hour and last.get('report_version') == REPORT_VERSION and
+            if (not final_sha and now < next_hour and last.get('report_version') == REPORT_VERSION and
                     (out / last['file']).exists() and (out / 'latest.html').exists()):
                 return {'status': 'not_due', 'next_after_seconds': math.ceil((next_hour - now).total_seconds())}
         source_paths = [root / 'pilot_watch.latest.json', root.parent / 'portal_src/pilot_qwen35.json']
@@ -805,8 +830,20 @@ def publish(root, out, now=None, lookup_missing=None):
                    if e.get('source_kind') == 'logged_prefix' else "这是该步的累计实读量；之后的步数另行核验。"))
         if terminal_evidence:
             report['notes'].append('平台已回收的历史任务，按同一任务的已保存成功记录、退出码和产物摘要核验；不改变训练或评测放行条件。')
+        if final_sha:
+            if (report['stale'] or report['verified_finetuned_scores'] != 18
+                    or report.get('verified_recipe_comparisons') != 18):
+                raise ValueError('the frozen experiment and all 18 paired comparisons must be complete')
+            report['final_document_sha256'] = final_sha
+            report['completed'].append(['最终成绩单与同页实例', '48 项实测成绩、18 项配方差值、9 张同页实例已发布'])
+            report['running'] = [['无', '全部评分与配方比较已完成', '—']]
+            report['remaining'] = [['无', '本轮试点已交付', '—']]
+            report['notes'] = ['两种预测使用同一份权重；参考模型沿用各自配置。B 的三个两阶段零分均为实测空输出。',
+                               '每组仅一个训练种子，训练量不同。真实集使用模型共识标注；配对区间只衡量评测抽样不确定性。']
         file = now.astimezone(LOCAL).strftime('%Y%m%dT%H%M%S') + f'-v{REPORT_VERSION}.html'
         page, markdown = render(report, last['file'] if last else None)
+        if final_sha:
+            report['closing_markdown_sha256'] = hashlib.sha256(markdown.encode()).hexdigest()
         # The publisher lock and equality check preserve previously written snapshots.
         archive = out / file
         if archive.exists() and archive.read_text() != page:
@@ -832,5 +869,6 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--root', type=Path, required=True)
     parser.add_argument('--out', type=Path, required=True)
+    parser.add_argument('--final-receipt', type=Path, help='Publish a closing snapshot after browser verification of the signed report.')
     args = parser.parse_args()
-    print(json.dumps(publish(args.root, args.out, lookup_missing=lookup_missing_job), ensure_ascii=False))
+    print(json.dumps(publish(args.root, args.out, lookup_missing=lookup_missing_job, final_receipt=args.final_receipt), ensure_ascii=False))

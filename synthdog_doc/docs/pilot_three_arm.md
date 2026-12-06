@@ -1,6 +1,6 @@
 # Qwen3.5-4B 三组试点
 
-三组训练均已完成。[模型对比与同页实例](https://mmdata-wb.iap.platform.shaipower.com/docintel/synthdog-doc/pilot-progress/model-comparison.html)按官方、合成和真实三套评测切换，可在同一页比较八个参考模型和试点底座、A/B/C 的整页与两阶段输出。[全量训练用量](pilot_training_inputs_abc_20261206.md)区分三组共用的 204,276 张合成页、补齐批次的重复读取及裁块。
+三组训练均已完成。[最终分数与配方间 18 项配对差值](pilot_final_comparison.md)（[门户打印版](https://mmdata-wb.iap.platform.shaipower.com/docintel/synthdog-doc/pilot-progress/final-comparison.html)）列出了正式成绩。[模型对比与同页实例](https://mmdata-wb.iap.platform.shaipower.com/docintel/synthdog-doc/pilot-progress/model-comparison.html)按官方、合成和真实三套评测切换，可在同一页比较八个参考模型和试点底座、A/B/C 的整页与两阶段输出。[全量训练用量](pilot_training_inputs_abc_20261206.md)区分三组共用的 204,276 张合成页、补齐批次的重复读取及裁块。
 
 [12 月 4 日 08:05 阶段成绩与结论](pilot_three_arm_snapshot_20261204_0805.md)按整页直出和预测布局后识别并排列出三套评测，区分 A 的待测项和 B 的实测零分；后续成绩见[实时评测表](https://mmdata-wb.iap.platform.shaipower.com/docintel/synthdog-doc/benchmark.html#pilot-compare)。
 

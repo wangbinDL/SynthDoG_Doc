@@ -26,7 +26,7 @@ SynthDoG-Doc 在它的基础上重写为 **整页文档合成器**：生成的�
 | 每页产物 | 整页图像 `.jpg`、OmniDocBench 标注 `.json`、阅读顺序 Markdown `.md`、生成参数 `.meta.json` |
 | 页面物理属性 | 纸张、长宽比、DPI 按 OmniDocBench 1651 页统计采样；数字原生 / 扫描复印 / 手机翻拍三种成像 |
 
-**Qwen3.5-4B 试点**：[训练配方和布局标注](synthdog_doc/docs/pilot_three_arm.md) · [八个参考模型的实测分数](synthdog_doc/docs/official_reference_20261204.md) · [模型对比与同页可视化示例](https://mmdata-wb.iap.platform.shaipower.com/docintel/synthdog-doc/pilot-progress/model-comparison.html) · [三套评测的最新分数与 CSV](https://mmdata-wb.iap.platform.shaipower.com/docintel/synthdog-doc/benchmark.html#pilot-compare) · [训练进度和实际读过的合成页数](https://mmdata-wb.iap.platform.shaipower.com/docintel/synthdog-doc/pilot-progress/latest.html)。
+**Qwen3.5-4B 试点**：[训练配方和布局标注](synthdog_doc/docs/pilot_three_arm.md) · [八个参考模型的实测分数](synthdog_doc/docs/official_reference_20261204.md) · [三组最终成绩与配方差值](https://mmdata-wb.iap.platform.shaipower.com/docintel/synthdog-doc/pilot-progress/final-comparison.html) · [模型对比与同页可视化示例](https://mmdata-wb.iap.platform.shaipower.com/docintel/synthdog-doc/pilot-progress/model-comparison.html) · [三套评测的最新分数与 CSV](https://mmdata-wb.iap.platform.shaipower.com/docintel/synthdog-doc/benchmark.html#pilot-compare) · [训练进度和实际读过的合成页数](https://mmdata-wb.iap.platform.shaipower.com/docintel/synthdog-doc/pilot-progress/latest.html)。
 三组训练共用 204,276 张合成整页，覆盖 20 种语言或书写体系；多语言合成评测另含荷兰语和波兰语，共 22 种。每组只训练一次，用同一份权重比较整页直出和预测布局后逐块识别。
 
 ## 二、目标

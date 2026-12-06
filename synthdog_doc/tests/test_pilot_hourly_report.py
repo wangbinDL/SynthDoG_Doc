@@ -339,6 +339,30 @@ def test_hourly_archive_is_idempotent_and_preserves_history(tmp_path):
     assert json.loads((root / 'hourly_report.latest.json').read_text())['stale'] is True
 
 
+def test_closing_snapshot_rejects_mismatched_download_and_missing_pairs_without_replacing_latest(tmp_path):
+    root, out = tmp_path / 'run', tmp_path / 'public'
+    root.mkdir()
+    (tmp_path / 'portal_src').mkdir()
+    (tmp_path / 'portal_src/pilot_qwen35.json').write_text('{}')
+    (root / 'pilot_watch.latest.json').write_text(json.dumps(snapshot()))
+    first = publish(root, out, NOW)
+    before = (out / first['file']).read_bytes()
+    (out / 'final-comparison.html').write_bytes(b'print-page')
+    (out / 'final-comparison.md').write_bytes(b'approved')
+    evidence = tmp_path / 'browser.json'
+    evidence.write_text(json.dumps({'status': 200, 'downloaded_the_signed_markdown': True,
+                                    'html_sha256': hashlib.sha256(b'print-page').hexdigest(),
+                                    'markdown_sha256': hashlib.sha256(b'approved').hexdigest()}))
+    soon = NOW + dt.timedelta(seconds=20)
+    with pytest.raises(ValueError, match='all 18 paired comparisons'):
+        publish(root, out, soon, final_receipt=evidence)
+    (out / 'final-comparison.md').write_bytes(b'changed after verification')
+    with pytest.raises(ValueError, match='does not match'):
+        publish(root, out, soon, final_receipt=evidence)
+    assert (out / 'latest.html').read_bytes() == (out / first['file']).read_bytes() == before
+    assert 'final_document_sha256' not in json.loads((root / 'hourly_report.latest.json').read_text())
+
+
 def test_late_writes_dont_skip_a_clock_hour_or_backfill_missing_hours(tmp_path):
     root, out = tmp_path / 'run', tmp_path / 'public'
     root.mkdir()

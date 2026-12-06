@@ -695,6 +695,9 @@ def three_dataset_table(synth, real):
     out += ('<p><a href="pilot-progress/model-comparison.html"><b>打开模型对比与同页实例 →</b></a> '
             '切换三套评测集，比较八个参考模型、Qwen 原模型及 A/B/C 的真实输出，'
             '在同一张图上查看标注或各配方实际送去识别的框。</p>')
+    if (D / 'portal/pilot-progress/final-comparison.html').is_file():
+        out += ('<p id="pilot-final-report"><a href="pilot-progress/final-comparison.html">'
+                '三组最终成绩单：48 项实测分、18 项配方差值与使用建议（可打印） →</a></p>')
     out += ('<p class="note">三列分别在各自完整评测集上打分，均为 0–100 综合分。'
             '“官方”指 OmniDocBench 原始评测集；本表填入本项目实测值。待测不代表 0 分。'
             '† 表示评分过程中存在回退或降级，需结合逐页记录解释；目前合成 Qwen3.5-4B 有 2 页匹配超时回退，'
