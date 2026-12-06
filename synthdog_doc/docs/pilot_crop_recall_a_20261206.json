@@ -1,0 +1,95 @@
+{
+  "datasets": {
+    "official": {
+      "gt_counts": {
+        "eligible:equation_isolated": 2066,
+        "eligible:table": 665,
+        "eligible:text_block": 16520,
+        "partly_clipped:equation_isolated": 1,
+        "partly_clipped:table": 0,
+        "partly_clipped:text_block": 41
+      },
+      "gt_sha256": "a45cd84b04ad8b793e775089640e6b681209abea33ead54c1828ddca35fae496",
+      "pages": 1651
+    },
+    "synthetic": {
+      "gt_counts": {
+        "eligible:equation_isolated": 411,
+        "eligible:table": 422,
+        "eligible:text_block": 29705,
+        "partly_clipped:equation_isolated": 0,
+        "partly_clipped:table": 0,
+        "partly_clipped:text_block": 1
+      },
+      "gt_sha256": "551f28d3777cbe59b5f37af34ad588ab78a69525f74e6ab128cb9e1ae925d0c3",
+      "pages": 1980
+    }
+  },
+  "models": {
+    "arm-a-v2": {
+      "datasets": {
+        "official": {
+          "all": {
+            "crops": 36630,
+            "matched50": 14430,
+            "matched75": 12095,
+            "targets": 19251
+          },
+          "formula": {
+            "crops": 1741,
+            "matched50": 1225,
+            "matched75": 1081,
+            "pages_with_targets": 313,
+            "targets": 2066
+          },
+          "table": {
+            "crops": 758,
+            "matched50": 596,
+            "matched75": 584,
+            "pages_with_targets": 458,
+            "targets": 665
+          },
+          "text": {
+            "crops": 34131,
+            "matched50": 12609,
+            "matched75": 10430,
+            "pages_with_targets": 1492,
+            "targets": 16520
+          }
+        },
+        "synthetic": {
+          "all": {
+            "crops": 43399,
+            "matched50": 12431,
+            "matched75": 8569,
+            "targets": 30538
+          },
+          "formula": {
+            "crops": 99,
+            "matched50": 71,
+            "matched75": 8,
+            "pages_with_targets": 219,
+            "targets": 411
+          },
+          "table": {
+            "crops": 444,
+            "matched50": 290,
+            "matched75": 263,
+            "pages_with_targets": 386,
+            "targets": 422
+          },
+          "text": {
+            "crops": 42856,
+            "matched50": 12070,
+            "matched75": 8298,
+            "pages_with_targets": 1924,
+            "targets": 29705
+          }
+        }
+      },
+      "model_sha256": "a0f5b66f0f593242c6bba77b1161b60ab49c8e04043b65c844b1cfbacf5ee35c"
+    }
+  },
+  "plan_sha256": "7122a54d8793472ea06127e0604c2b0f75d329d4abb9cb404c054c6463d81241",
+  "protocol": "pilot_ocr_crop_recall_v1"
+}

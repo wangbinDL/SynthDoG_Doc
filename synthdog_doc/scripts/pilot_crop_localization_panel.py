@@ -4,7 +4,9 @@ import json
 
 DOC = 'pilot_crop_recall_20261204.json'
 SHA = 'b19f9eeb8217da91fe6901a8e2739145e3be40a6b5ec42f6d8c9add184a31375'
-ARMS = [('original-v2', '未微调'), ('arm-b-v2', 'B · 仅合成整页'), ('arm-c-v2', 'C · 整页＋布局＋裁块')]
+A_DOC = 'pilot_crop_recall_a_20261206.json'
+A_SHA = '576f6cd48f08b40de652d858513bebdc74b5a5125a18af40b3f00b1ac1b5827e'
+ARMS = [('original-v2', '未微调'), ('arm-a-v2', 'A · 真实五任务＋合成整页'), ('arm-b-v2', 'B · 仅合成整页'), ('arm-c-v2', 'C · 整页＋布局＋裁块')]
 
 
 def crop_recall_table(docs, table):
@@ -12,6 +14,14 @@ def crop_recall_table(docs, table):
     if hashlib.sha256(raw).hexdigest() != SHA:
         raise ValueError('the published crop recall snapshot has changed')
     data = json.loads(raw)
+    added = (docs / A_DOC).read_bytes()
+    if hashlib.sha256(added).hexdigest() != A_SHA:
+        raise ValueError('A crop report differs from the verified snapshot')
+    arm_a = json.loads(added)
+    if (arm_a['protocol'] != data['protocol'] or arm_a['datasets'] != data['datasets'] or
+            set(arm_a['models']) != {'arm-a-v2'} or 'arm-a-v2' in data['models']):
+        raise ValueError('A crop report uses a different protocol, population, or model')
+    data['models'].update(arm_a['models'])
     rows, denoms = [], []
 
     def pct(v, key):
@@ -28,7 +38,7 @@ def crop_recall_table(docs, table):
                          *(pct(task[k], 'matched50') for k in ('text','formula','table')),
                          pct(total, 'matched50'), pct(total, 'matched75')])
     return ('<details id="pilot-crop-recall"><summary>两阶段实际送去识别的裁块，找到了多少标注区域？</summary>'
-            '<p>12 月 4 日快照。每页只比较同一识别任务的裁块和标注。两个框的交集占并集至少一半'
+            '<p>底座和三组最终权重；四组均按同一规则回放实际裁块。每页只比较同一识别任务的裁块和标注。两个框的交集占并集至少一半'
             '（IoU ≥ 0.50）才算命中；一个裁块最多命中一个标注。百分比是命中的标注数除以该类标注总数。</p>'
             + table(['评测集', '模型', '实际送识别的裁块数', '正文块 @0.50', '行间公式 @0.50', '表格 @0.50',
                      '三类合计 @0.50', '三类合计 @0.75'], rows, num_cols=tuple(range(2, 8)))
