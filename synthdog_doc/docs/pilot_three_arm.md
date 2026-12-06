@@ -1,5 +1,7 @@
 # Qwen3.5-4B 三组试点
 
+三组训练均已完成。[模型对比与同页实例](https://mmdata-wb.iap.platform.shaipower.com/docintel/synthdog-doc/pilot-progress/model-comparison.html)按官方、合成和真实三套评测切换，可在同一页比较八个参考模型和试点底座、A/B/C 的整页与两阶段输出。[全量训练用量](pilot_training_inputs_abc_20261206.md)区分三组共用的 204,276 张合成页、补齐批次的重复读取及裁块。
+
 [12 月 4 日 08:05 阶段成绩与结论](pilot_three_arm_snapshot_20261204_0805.md)按整页直出和预测布局后识别并排列出三套评测，区分 A 的待测项和 B 的实测零分；后续成绩见[实时评测表](https://mmdata-wb.iap.platform.shaipower.com/docintel/synthdog-doc/benchmark.html#pilot-compare)。
 
 本轮比较完整数据配方。三组均从原始 `Qwen3.5-4B`（非 `-Base`）初始化，分别使用：
@@ -11,12 +13,12 @@
 | C | 共同合成整页 + 合成页布局 + 文本/公式/表格裁块 |
 
 合成输入初筛：208,980 页中保留 205,142 页，冻结清单最终收录 204,276 张共同合成整页。
-见[按 20 种语言或书写体系、9 类文档拆分的实际页数](pilot_page_mix_20261203.md)。合成评测另有荷兰语、波兰语各 90 页，两组微调模型在这 180 页上的结果见[合成评分分组表](pilot_synthetic_language_scores_20261203.md)。
-同样两种语言在真实评测集有 177 页；[真实评分分组表](pilot_real_language_scores_20261204.md)给出原模型、B/C 的两种预测结果，以及公式、文字和表格分别如何改变直出综合分。
+见[按 20 种语言或书写体系、9 类文档拆分的实际页数](pilot_page_mix_20261203.md)。合成评测另有荷兰语、波兰语各 90 页，[合成语言分组](https://mmdata-wb.iap.platform.shaipower.com/docintel/synthdog-doc/benchmark.html#pilot-synthetic-language)列出底座与三组配方的结果。
+同样两种语言在真实评测集有 177 页，见[真实语言分组](https://mmdata-wb.iap.platform.shaipower.com/docintel/synthdog-doc/benchmark.html#pilot-real-language)。两个子集均未计算分组置信区间。
 三组共同整页由整页/布局可用性、评测重合排除和同任务去重共同确定，三组页 ID 集合必须完全一致。
 裁块来自合成数据已有的布局坐标，推理时的二阶段评测只能使用模型预测框，不读取标注框。
 [评测页的三组配方表](https://mmdata-wb.iap.platform.shaipower.com/docintel/synthdog-doc/benchmark.html#pilot-training-data)列出各组的真实样本、合成整页、布局标注和三类裁块。每组训练一次，同一份最终权重分别做整页直出和预测框拼页。
-[B/C 实际读取与监督 token 分布（12 月 4 日快照）](pilot_training_inputs_bc_20261204.md)按语言、文档类型和训练任务拆分；[实时用量表](https://mmdata-wb.iap.platform.shaipower.com/docintel/synthdog-doc/pilot-progress/training-inputs.html)会在 A 完训验收后补齐。
+[B/C 实际读取与监督 token 分布（12 月 4 日快照）](pilot_training_inputs_bc_20261204.md)按语言、文档类型和训练任务拆分；[实时用量表](https://mmdata-wb.iap.platform.shaipower.com/docintel/synthdog-doc/pilot-progress/training-inputs.html)已收录 A/B/C 三组。
 本轮不扩大正式合成生产。
 
 [八个参考模型的三套实测结果](official_reference_20261204.md)已齐全。原始 OmniDocBench 上，参考配置的 Qwen3.5-4B（英文整页提示、8K 输出）为 85.59；本试点以同配置的未微调模型（中文任务提示、16K 输出）计算增益，整页直出为 81.73，两阶段为 44.84。
@@ -30,7 +32,7 @@ C 的训练消费与最终权重验收另见[C 训练验收快照](pilot_arm_c_a
 
 [相对 16K 原模型的分差与配对区间](https://mmdata-wb.iap.platform.shaipower.com/docintel/synthdog-doc/benchmark.html#pilot-vs-original)可用于查看微调收益。多语言真实集的一阶段整页直出，B 比原模型高 3.60 分（95% 区间 +0.88～+6.30），C 高 3.89 分（+1.33～+6.40）。这两项都只反映本次评测样本的不确定性。判断 C 与 B 的差别要看[两组直接配对](https://mmdata-wb.iap.platform.shaipower.com/docintel/synthdog-doc/benchmark.html#pilot-cross-arm)：同一项 C−B 为 +0.29 分（−1.79～+2.44），目前分不出胜负。
 
-A 的训练用量已逐条核到第 **13,000** 步：实际见过 **130,492 / 204,276 张不同合成页（63.88%）**，比[第 12,500 步](pilot_a16_prefix_12500_20261204.md)多 5,047 张。同期 3,328,000 次训练读取中，合成整页为 130,495 次（3.92%）；监督输出 token 为 139,242,373 / 1,555,138,136（8.95%）。训练步数在继续增加，已读页数只报到核验步。[最新小时快照](https://mmdata-wb.iap.platform.shaipower.com/docintel/synthdog-doc/pilot-progress/latest.html)分列两者；[按 20 种语言及 9 类文档拆分的第 13,000 步明细](pilot_a16_prefix_13000_cells.csv)保留这次观测。
+历史快照（12 月 4 日）：当时 A 的训练用量已逐条核到第 **13,000** 步：实际见过 **130,492 / 204,276 张不同合成页（63.88%）**，比[第 12,500 步](pilot_a16_prefix_12500_20261204.md)多 5,047 张。同期 3,328,000 次训练读取中，合成整页为 130,495 次（3.92%）；监督输出 token 为 139,242,373 / 1,555,138,136（8.95%）。此后训练完成，最终用量见文首链接。[最新小时快照](https://mmdata-wb.iap.platform.shaipower.com/docintel/synthdog-doc/pilot-progress/latest.html)分列两者；[按 20 种语言及 9 类文档拆分的第 13,000 步明细](pilot_a16_prefix_13000_cells.csv)保留这次观测。
 
 2026-12-02（UTC+8）本轮记录汇总：A 训练采样于 12:58:45，C−B 配对任务已于 12:43:30 成功结束。
 

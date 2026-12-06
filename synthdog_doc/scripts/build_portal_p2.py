@@ -565,29 +565,37 @@ def pilot_stage_comparison_table(pilot):
 
 
 def pilot_real_language_table():
-    """Render the dated B/C analysis, separately from the full benchmark matrix."""
-    path = Path(__file__).resolve().parents[1] / 'docs/pilot_real_language_results_20261204.json'
+    """Show all four weights on the same language partitions of both multilingual sets."""
+    path = Path(__file__).resolve().parents[1] / 'docs/pilot_multilingual_groups_20261206.json'
     raw = path.read_bytes()
-    if hashlib.sha256(raw).hexdigest() != 'ad37c611fa21f19dc0a01fe12eb84946de40fc235c4a33a8ae15ca246da7b184':
-        raise ValueError('real language results differ from the verified report')
-    scores = json.loads(raw)['results']
-    subsets = ('in_common_recipe', 'nl_pl', 'full')
-    rows = []
-    for arm, label in [('original-v2', '未微调'), ('arm-b-v2', 'B · 仅合成整页'),
-                       ('arm-c-v2', 'C · 合成整页、布局和裁块')]:
-        for stage, how in [('one_stage', '整页直出'), ('two_stage', '预测布局后逐块识别')]:
-            values = scores[arm][stage]
-            rows.append([label, how, *(fmt(values[k]['overall']) for k in subsets)])
-    support = scores['original-v2']['one_stage']['nl_pl']['metric_pages']
-    return ('<details id="pilot-real-language"><summary>多语言真实集：这批合成训练页未包含的荷兰语和波兰语，效果如何？</summary>'
-            '<p>两种语言合计 177 页（荷兰语 89 页、波兰语 88 页）。只按本轮新增的合成整页分组，'
-            '无法据此判断原模型是否见过这些语言。下表是 12 月 4 日原模型、B 和 C 的分组实测。</p>'
-            + table(['模型', '预测方式', '合成训练页覆盖的 20 种语言（1,706 页）',
-                     '荷兰语＋波兰语（177 页）', '真实全集（1,883 页）'], rows, num_cols=(2, 3, 4))
-            + f'<p class="note">177 页中，有文字、公式、表格评分的分别为 {support["text_edit"]}、'
-            f'{support["formula_cdm"]}、{support["table_teds"]} 页。每项先按自己的有效页取平均，三项再等权；'
-            '公式很少，少数页面即可明显改变分组综合分。C 整页直出的 1 个英文页使用了备用匹配，仍在 20 种语言组和全集内。'
-            'B 的两阶段 0.00 是实际拼页为空。结果为事后描述，未计算分组置信区间。</p></details>')
+    if hashlib.sha256(raw).hexdigest() != '4d5d98f3d623c7ec6df40622b615babd035e9c28dd5483ed957586e56838db34':
+        raise ValueError('multilingual results differ from the verified report')
+    verified = json.loads(raw)
+    panels = []
+    for dataset, title, n_nl, n_pl, n_other, n_all in (
+            ('real', '真实', 89, 88, 1706, 1883), ('synthetic', '合成', 90, 90, 1800, 1980)):
+        scores = verified[dataset]['results']
+        n_pair = n_nl + n_pl
+        rows = []
+        for arm, label in [('original-v2', '未微调'), ('arm-a-v2', 'A · 真实五任务、合成整页'),
+                           ('arm-b-v2', 'B · 仅合成整页'), ('arm-c-v2', 'C · 合成整页、布局和裁块')]:
+            for stage, how in [('one_stage', '整页直出'), ('two_stage', '预测布局后逐块识别')]:
+                values = scores[arm][stage]
+                rows.append([label, how, *(fmt(values[k]['overall']) for k in ('in_common_recipe', 'nl_pl', 'full'))])
+        support = scores['original-v2']['one_stage']['nl_pl']['metric_pages']
+        caveat = ('只有 6 个公式有分页，少数页面即可明显改变分组综合分。真实标签来自模型共识。'
+                  if dataset == 'real' else '训练与合成评测共用部分模板与内容，不能把这组得分解释为真实文档效果。')
+        panels.append(
+            f'<details id="pilot-{dataset}-language"><summary>多语言{title}集：这批合成训练页未包含的荷兰语和波兰语，效果如何？</summary>'
+            f'<p>两种语言合计 {n_pair} 页（荷兰语 {n_nl} 页、波兰语 {n_pl} 页）。只按本轮新增的合成整页分组，'
+            '无法判断原模型或真实五任务训练数据是否见过这些语言。下表列出底座与三种配方。</p>'
+            + table(['模型', '预测方式', f'合成训练页覆盖的 20 种语言（{n_other:,} 页）',
+                     f'荷兰语＋波兰语（{n_pair} 页）', f'{title}全集（{n_all:,} 页）'], rows, num_cols=(2, 3, 4))
+            + f'<p class="note">{n_pair} 页中，有文字、公式、表格评分的分别为 {support["text_edit"]}、'
+            f'{support["formula_cdm"]}、{support["table_teds"]} 页。每项先按自己的有效页取平均，三项再等权。'
+            + caveat + '分组保留原评分中的备用匹配页。B 的两阶段 0.00 是实际拼页为空。'
+            '这些分组未计算置信区间；两种语言合计不能代替逐语种结论。</p></details>')
+    return ''.join(panels)
 
 
 def pilot_cross_arm_table(pilot):
@@ -684,6 +692,9 @@ def three_dataset_table(synth, real):
                      score_cell(model), score_cell((real or {}).get(name))])
     out = table(['模型', '推理流程', '官方 OmniDocBench · 1651 页 ↑', '多语言合成 · 1980 页 ↑',
                  '多语言真实 · 1883 页 ↑'], rows, num_cols=(2, 3, 4))
+    out += ('<p><a href="pilot-progress/model-comparison.html"><b>打开模型对比与同页实例 →</b></a> '
+            '切换三套评测集，比较八个参考模型、Qwen 原模型及 A/B/C 的真实输出，'
+            '在同一张图上查看标注或各配方实际送去识别的框。</p>')
     out += ('<p class="note">三列分别在各自完整评测集上打分，均为 0–100 综合分。'
             '“官方”指 OmniDocBench 原始评测集；本表填入本项目实测值。待测不代表 0 分。'
             '† 表示评分过程中存在回退或降级，需结合逐页记录解释；目前合成 Qwen3.5-4B 有 2 页匹配超时回退，'

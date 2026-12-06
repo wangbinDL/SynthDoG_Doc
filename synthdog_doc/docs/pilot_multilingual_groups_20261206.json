@@ -1,0 +1,786 @@
+{
+  "real": {
+    "previous_plan_sha256": "541066b0c9bff3c2e272b3492908a3c08f988ea73f4fccf48478ca22b03796bf",
+    "previous_report_sha256": "ad37c611fa21f19dc0a01fe12eb84946de40fc235c4a33a8ae15ca246da7b184",
+    "results": {
+      "arm-a-v2": {
+        "one_stage": {
+          "full": {
+            "means": {
+              "formula_cdm": 0.9263140650475066,
+              "table_teds": 0.7966973813343814,
+              "text_edit": 0.048385462900637784
+            },
+            "metric_pages": {
+              "formula_cdm": 77,
+              "table_teds": 287,
+              "text_edit": 1819
+            },
+            "overall": 89.15419944937501,
+            "pages": 1883
+          },
+          "full_healthy": true,
+          "in_common_recipe": {
+            "means": {
+              "formula_cdm": 0.9213558639717091,
+              "table_teds": 0.7821300932719133,
+              "text_edit": 0.05162381481656493
+            },
+            "metric_pages": {
+              "formula_cdm": 71,
+              "table_teds": 254,
+              "text_edit": 1651
+            },
+            "overall": 88.39540474756858,
+            "pages": 1706
+          },
+          "nl_pl": {
+            "means": {
+              "formula_cdm": 0.9849861111111111,
+              "table_teds": 0.908821356118228,
+              "text_edit": 0.01656094496494899
+            },
+            "metric_pages": {
+              "formula_cdm": 6,
+              "table_teds": 33,
+              "text_edit": 168
+            },
+            "overall": 95.908217408813,
+            "pages": 177
+          }
+        },
+        "two_stage": {
+          "full": {
+            "means": {
+              "formula_cdm": 0.9104998566368696,
+              "table_teds": 0.8213957348416374,
+              "text_edit": 0.05289969267360413
+            },
+            "metric_pages": {
+              "formula_cdm": 77,
+              "table_teds": 287,
+              "text_edit": 1819
+            },
+            "overall": 89.29986329349676,
+            "pages": 1883
+          },
+          "full_healthy": false,
+          "in_common_recipe": {
+            "means": {
+              "formula_cdm": 0.9144399853667459,
+              "table_teds": 0.8065717593039706,
+              "text_edit": 0.05652966049897769
+            },
+            "metric_pages": {
+              "formula_cdm": 71,
+              "table_teds": 254,
+              "text_edit": 1651
+            },
+            "overall": 88.81606947239129,
+            "pages": 1706
+          },
+          "nl_pl": {
+            "means": {
+              "formula_cdm": 0.8638750000000001,
+              "table_teds": 0.9354954253436779,
+              "text_edit": 0.017226616008772358
+            },
+            "metric_pages": {
+              "formula_cdm": 6,
+              "table_teds": 33,
+              "text_edit": 168
+            },
+            "overall": 92.73812697783019,
+            "pages": 177
+          }
+        }
+      },
+      "arm-b-v2": {
+        "one_stage": {
+          "full": {
+            "means": {
+              "formula_cdm": 0.8621054107869042,
+              "table_teds": 0.7250781280571459,
+              "text_edit": 0.04038378669915612
+            },
+            "metric_pages": {
+              "formula_cdm": 77,
+              "table_teds": 287,
+              "text_edit": 1819
+            },
+            "overall": 84.89332507149646,
+            "pages": 1883
+          },
+          "full_healthy": true,
+          "in_common_recipe": {
+            "means": {
+              "formula_cdm": 0.8970039901022295,
+              "table_teds": 0.7208038599431842,
+              "text_edit": 0.04240538529981152
+            },
+            "metric_pages": {
+              "formula_cdm": 71,
+              "table_teds": 254,
+              "text_edit": 1651
+            },
+            "overall": 85.84674882485342,
+            "pages": 1706
+          },
+          "nl_pl": {
+            "means": {
+              "formula_cdm": 0.4491388888888889,
+              "table_teds": 0.757977040207033,
+              "text_edit": 0.020516767117715266
+            },
+            "metric_pages": {
+              "formula_cdm": 6,
+              "table_teds": 33,
+              "text_edit": 168
+            },
+            "overall": 72.88663873260688,
+            "pages": 177
+          }
+        },
+        "two_stage": {
+          "full": {
+            "means": {
+              "formula_cdm": 0.0,
+              "table_teds": 0.0,
+              "text_edit": 1.0
+            },
+            "metric_pages": {
+              "formula_cdm": 77,
+              "table_teds": 287,
+              "text_edit": 1819
+            },
+            "overall": 0.0,
+            "pages": 1883
+          },
+          "full_healthy": true,
+          "in_common_recipe": {
+            "means": {
+              "formula_cdm": 0.0,
+              "table_teds": 0.0,
+              "text_edit": 1.0
+            },
+            "metric_pages": {
+              "formula_cdm": 71,
+              "table_teds": 254,
+              "text_edit": 1651
+            },
+            "overall": 0.0,
+            "pages": 1706
+          },
+          "nl_pl": {
+            "means": {
+              "formula_cdm": 0.0,
+              "table_teds": 0.0,
+              "text_edit": 1.0
+            },
+            "metric_pages": {
+              "formula_cdm": 6,
+              "table_teds": 33,
+              "text_edit": 168
+            },
+            "overall": 0.0,
+            "pages": 177
+          }
+        }
+      },
+      "arm-c-v2": {
+        "one_stage": {
+          "full": {
+            "means": {
+              "formula_cdm": 0.8897417589625382,
+              "table_teds": 0.7137538050911588,
+              "text_edit": 0.047997380918703966
+            },
+            "metric_pages": {
+              "formula_cdm": 77,
+              "table_teds": 287,
+              "text_edit": 1819
+            },
+            "overall": 85.18327277116643,
+            "pages": 1883
+          },
+          "full_healthy": false,
+          "in_common_recipe": {
+            "means": {
+              "formula_cdm": 0.9105086681706399,
+              "table_teds": 0.7146041764636005,
+              "text_edit": 0.05030563997988883
+            },
+            "metric_pages": {
+              "formula_cdm": 71,
+              "table_teds": 254,
+              "text_edit": 1651
+            },
+            "overall": 85.8269068218117,
+            "pages": 1706
+          },
+          "nl_pl": {
+            "means": {
+              "formula_cdm": 0.644,
+              "table_teds": 0.707208522406304,
+              "text_edit": 0.025313239787655137
+            },
+            "metric_pages": {
+              "formula_cdm": 6,
+              "table_teds": 33,
+              "text_edit": 168
+            },
+            "overall": 77.52984275395497,
+            "pages": 177
+          }
+        },
+        "two_stage": {
+          "full": {
+            "means": {
+              "formula_cdm": 0.8390810751297765,
+              "table_teds": 0.7016104108437726,
+              "text_edit": 0.057981605265821905
+            },
+            "metric_pages": {
+              "formula_cdm": 77,
+              "table_teds": 287,
+              "text_edit": 1819
+            },
+            "overall": 82.7569960235909,
+            "pages": 1883
+          },
+          "full_healthy": true,
+          "in_common_recipe": {
+            "means": {
+              "formula_cdm": 0.8641888655163302,
+              "table_teds": 0.7115784313195854,
+              "text_edit": 0.060092494794512716
+            },
+            "metric_pages": {
+              "formula_cdm": 71,
+              "table_teds": 254,
+              "text_edit": 1651
+            },
+            "overall": 83.85582673471343,
+            "pages": 1706
+          },
+          "nl_pl": {
+            "means": {
+              "formula_cdm": 0.5419722222222222,
+              "table_teds": 0.6248868593026677,
+              "text_edit": 0.037237089718985435
+            },
+            "metric_pages": {
+              "formula_cdm": 6,
+              "table_teds": 33,
+              "text_edit": 168
+            },
+            "overall": 70.98739972686347,
+            "pages": 177
+          }
+        }
+      },
+      "original-v2": {
+        "one_stage": {
+          "full": {
+            "means": {
+              "formula_cdm": 0.9192097655591162,
+              "table_teds": 0.6329362342027836,
+              "text_edit": 0.11334918502179489
+            },
+            "metric_pages": {
+              "formula_cdm": 77,
+              "table_teds": 287,
+              "text_edit": 1819
+            },
+            "overall": 81.29322715800349,
+            "pages": 1883
+          },
+          "full_healthy": true,
+          "in_common_recipe": {
+            "means": {
+              "formula_cdm": 0.923035003963173,
+              "table_teds": 0.6162947509642633,
+              "text_edit": 0.11973207889280471
+            },
+            "metric_pages": {
+              "formula_cdm": 71,
+              "table_teds": 254,
+              "text_edit": 1651
+            },
+            "overall": 80.65325586782104,
+            "pages": 1706
+          },
+          "nl_pl": {
+            "means": {
+              "formula_cdm": 0.8739444444444445,
+              "table_teds": 0.7610252264023023,
+              "text_edit": 0.050622055372763854
+            },
+            "metric_pages": {
+              "formula_cdm": 6,
+              "table_teds": 33,
+              "text_edit": 168
+            },
+            "overall": 86.14492051579943,
+            "pages": 177
+          }
+        },
+        "two_stage": {
+          "full": {
+            "means": {
+              "formula_cdm": 0.47429261914132037,
+              "table_teds": 0.2993588577130228,
+              "text_edit": 0.49566848971680416
+            },
+            "metric_pages": {
+              "formula_cdm": 77,
+              "table_teds": 287,
+              "text_edit": 1819
+            },
+            "overall": 42.59943290458463,
+            "pages": 1883
+          },
+          "full_healthy": true,
+          "in_common_recipe": {
+            "means": {
+              "formula_cdm": 0.46584786395138505,
+              "table_teds": 0.30039404400944847,
+              "text_edit": 0.4988777890727851
+            },
+            "metric_pages": {
+              "formula_cdm": 71,
+              "table_teds": 254,
+              "text_edit": 1651
+            },
+            "overall": 42.24547062960161,
+            "pages": 1706
+          },
+          "nl_pl": {
+            "means": {
+              "formula_cdm": 0.5742222222222222,
+              "table_teds": 0.29139106015871646,
+              "text_edit": 0.4641294823553486
+            },
+            "metric_pages": {
+              "formula_cdm": 6,
+              "table_teds": 33,
+              "text_edit": 168
+            },
+            "overall": 46.71612666751967,
+            "pages": 177
+          }
+        }
+      }
+    },
+    "ruler_id": "f9d2a234f7a8f5909fcd21d284f2f2533bd54fdf091233676788fcb7f6b5216d",
+    "score_maps_sha256": {
+      "arm-a-v2/one_stage": "12567e2113954a1d8b3352a5991eeb457d3d5c4a98ff261781435055c4bc29dc",
+      "arm-a-v2/two_stage": "f36dd3bc1431d9c28aeaa9f31b15ed6cf50f6d70d7d3e606884d7338bdd3c803",
+      "arm-b-v2/one_stage": "0e9e6edb2af3ae307f5ca7bb3e28657bb669277226fb7b759d263899d6c1dafc",
+      "arm-b-v2/two_stage": "13082895379b4319bc366a22d63abf7f3ddbcff4d9c209d021930993fdceff54",
+      "arm-c-v2/one_stage": "0f45e6f4ba1a16a2118590f5c3cc8a67c77df44d1b7b9cdfd3763f2ed84a7147",
+      "arm-c-v2/two_stage": "a4bb9a9053957eb101fd6c939e646398b23cefb13e0ceb0102d27f741aadfb61",
+      "original-v2/one_stage": "df460c7b2c1e3677edcfef84c2e922d874be74023cdbc9e6c7ec584387cc935e",
+      "original-v2/two_stage": "439834fa6fdac50d5f76fc0983ab798b538a21322954b158e41ab4fdcd2be86c"
+    },
+    "score_receipts": {
+      "arm-a-v2": "0a0a1a1cb5dfd7270c657e9e01905ac6b9ed698849d087d132feec5299b73f4b",
+      "arm-b-v2": "b5e45a1e182fed75403eaa70b82fca41b8daff741f28795553d7ef98cca85681",
+      "arm-c-v2": "a1c8da379fbddeceef14388187a6f51c5669631a0d5561632dcca896402e6f81",
+      "original-v2": "fd9403a7a95818dbcd098051aba63bb5cf5903f95af2e7f5c0e74a6fd2d79f98"
+    },
+    "script_sha256": "05eb93f274a23365c8f1d2114532260b546c07fb6bce5b5517ca9adefcfc7502"
+  },
+  "synthetic": {
+    "previous_plan_sha256": "128d2676cfbc67abbc5d3400c336947627e5a474fee599a3674d4ceea61f530d",
+    "previous_report_sha256": "63f9bab82fc6aa2d05a0ad127a9c896b014f1e601a591d649a16de4174f05a1e",
+    "results": {
+      "arm-a-v2": {
+        "one_stage": {
+          "full": {
+            "means": {
+              "formula_cdm": 0.9996685692541857,
+              "table_teds": 0.9970895325869296,
+              "text_edit": 0.0071446336304617965
+            },
+            "metric_pages": {
+              "formula_cdm": 219,
+              "table_teds": 386,
+              "text_edit": 1966
+            },
+            "overall": 99.65378227368846,
+            "pages": 1980
+          },
+          "full_healthy": true,
+          "in_common_recipe": {
+            "means": {
+              "formula_cdm": 0.9996467013888889,
+              "table_teds": 0.9968262058975587,
+              "text_edit": 0.0069245132807533895
+            },
+            "metric_pages": {
+              "formula_cdm": 192,
+              "table_teds": 348,
+              "text_edit": 1786
+            },
+            "overall": 99.65161313352313,
+            "pages": 1800
+          },
+          "nl_pl": {
+            "means": {
+              "formula_cdm": 0.999824074074074,
+              "table_teds": 0.9995010506895895,
+              "text_edit": 0.009328716655901879
+            },
+            "metric_pages": {
+              "formula_cdm": 27,
+              "table_teds": 38,
+              "text_edit": 180
+            },
+            "overall": 99.66654693692539,
+            "pages": 180
+          }
+        },
+        "two_stage": {
+          "full": {
+            "means": {
+              "formula_cdm": 0.2896118721461187,
+              "table_teds": 0.5763028664981097,
+              "text_edit": 0.28645877784995905
+            },
+            "metric_pages": {
+              "formula_cdm": 219,
+              "table_teds": 386,
+              "text_edit": 1966
+            },
+            "overall": 52.64853202647564,
+            "pages": 1980
+          },
+          "full_healthy": false,
+          "in_common_recipe": {
+            "means": {
+              "formula_cdm": 0.29908854166666665,
+              "table_teds": 0.5730249299980628,
+              "text_edit": 0.2890188315811004
+            },
+            "metric_pages": {
+              "formula_cdm": 192,
+              "table_teds": 348,
+              "text_edit": 1786
+            },
+            "overall": 52.76982133612097,
+            "pages": 1800
+          },
+          "nl_pl": {
+            "means": {
+              "formula_cdm": 0.2222222222222222,
+              "table_teds": 0.6063218639195929,
+              "text_edit": 0.261057355828745
+            },
+            "metric_pages": {
+              "formula_cdm": 27,
+              "table_teds": 38,
+              "text_edit": 180
+            },
+            "overall": 52.24955767710234,
+            "pages": 180
+          }
+        }
+      },
+      "arm-b-v2": {
+        "one_stage": {
+          "full": {
+            "means": {
+              "formula_cdm": 0.9996461187214613,
+              "table_teds": 0.9982468369061536,
+              "text_edit": 0.0079182036840932
+            },
+            "metric_pages": {
+              "formula_cdm": 219,
+              "table_teds": 386,
+              "text_edit": 1966
+            },
+            "overall": 99.66582506478407,
+            "pages": 1980
+          },
+          "full_healthy": true,
+          "in_common_recipe": {
+            "means": {
+              "formula_cdm": 0.9996657986111112,
+              "table_teds": 0.9981742734154367,
+              "text_edit": 0.007698022714275918
+            },
+            "metric_pages": {
+              "formula_cdm": 192,
+              "table_teds": 348,
+              "text_edit": 1786
+            },
+            "overall": 99.6714016437424,
+            "pages": 1800
+          },
+          "nl_pl": {
+            "means": {
+              "formula_cdm": 0.9995061728395063,
+              "table_teds": 0.998911365715877,
+              "text_edit": 0.01010288819572466
+            },
+            "metric_pages": {
+              "formula_cdm": 27,
+              "table_teds": 38,
+              "text_edit": 180
+            },
+            "overall": 99.61048834532194,
+            "pages": 180
+          }
+        },
+        "two_stage": {
+          "full": {
+            "means": {
+              "formula_cdm": 0.0,
+              "table_teds": 0.0,
+              "text_edit": 1.0
+            },
+            "metric_pages": {
+              "formula_cdm": 219,
+              "table_teds": 386,
+              "text_edit": 1966
+            },
+            "overall": 0.0,
+            "pages": 1980
+          },
+          "full_healthy": true,
+          "in_common_recipe": {
+            "means": {
+              "formula_cdm": 0.0,
+              "table_teds": 0.0,
+              "text_edit": 1.0
+            },
+            "metric_pages": {
+              "formula_cdm": 192,
+              "table_teds": 348,
+              "text_edit": 1786
+            },
+            "overall": 0.0,
+            "pages": 1800
+          },
+          "nl_pl": {
+            "means": {
+              "formula_cdm": 0.0,
+              "table_teds": 0.0,
+              "text_edit": 1.0
+            },
+            "metric_pages": {
+              "formula_cdm": 27,
+              "table_teds": 38,
+              "text_edit": 180
+            },
+            "overall": 0.0,
+            "pages": 180
+          }
+        }
+      },
+      "arm-c-v2": {
+        "one_stage": {
+          "full": {
+            "means": {
+              "formula_cdm": 0.9989330289193303,
+              "table_teds": 0.9983988148732069,
+              "text_edit": 0.007653369701737995
+            },
+            "metric_pages": {
+              "formula_cdm": 219,
+              "table_teds": 386,
+              "text_edit": 1966
+            },
+            "overall": 99.65594913635998,
+            "pages": 1980
+          },
+          "full_healthy": true,
+          "in_common_recipe": {
+            "means": {
+              "formula_cdm": 0.9989218750000001,
+              "table_teds": 0.9983842452932418,
+              "text_edit": 0.0070263226425919525
+            },
+            "metric_pages": {
+              "formula_cdm": 192,
+              "table_teds": 348,
+              "text_edit": 1786
+            },
+            "overall": 99.67599325502168,
+            "pages": 1800
+          },
+          "nl_pl": {
+            "means": {
+              "formula_cdm": 0.9990123456790123,
+              "table_teds": 0.998532241552887,
+              "text_edit": 0.01387506996637594
+            },
+            "metric_pages": {
+              "formula_cdm": 27,
+              "table_teds": 38,
+              "text_edit": 180
+            },
+            "overall": 99.45565057551745,
+            "pages": 180
+          }
+        },
+        "two_stage": {
+          "full": {
+            "means": {
+              "formula_cdm": 0.9996582952815829,
+              "table_teds": 0.9977129108023102,
+              "text_edit": 0.008195334590515165
+            },
+            "metric_pages": {
+              "formula_cdm": 219,
+              "table_teds": 386,
+              "text_edit": 1966
+            },
+            "overall": 99.63919571644594,
+            "pages": 1980
+          },
+          "full_healthy": true,
+          "in_common_recipe": {
+            "means": {
+              "formula_cdm": 0.9996501736111111,
+              "table_teds": 0.9975722379081297,
+              "text_edit": 0.007830620426438964
+            },
+            "metric_pages": {
+              "formula_cdm": 192,
+              "table_teds": 348,
+              "text_edit": 1786
+            },
+            "overall": 99.64639303642673,
+            "pages": 1800
+          },
+          "nl_pl": {
+            "means": {
+              "formula_cdm": 0.9997160493827161,
+              "table_teds": 0.9990011783595429,
+              "text_edit": 0.011814109574071242
+            },
+            "metric_pages": {
+              "formula_cdm": 27,
+              "table_teds": 38,
+              "text_edit": 180
+            },
+            "overall": 99.56343727227294,
+            "pages": 180
+          }
+        }
+      },
+      "original-v2": {
+        "one_stage": {
+          "full": {
+            "means": {
+              "formula_cdm": 0.9624896499238965,
+              "table_teds": 0.7513964026271885,
+              "text_edit": 0.08966052315003709
+            },
+            "metric_pages": {
+              "formula_cdm": 219,
+              "table_teds": 386,
+              "text_edit": 1966
+            },
+            "overall": 87.47418431336826,
+            "pages": 1980
+          },
+          "full_healthy": true,
+          "in_common_recipe": {
+            "means": {
+              "formula_cdm": 0.959709548611111,
+              "table_teds": 0.730340063832843,
+              "text_edit": 0.09475245941905448
+            },
+            "metric_pages": {
+              "formula_cdm": 192,
+              "table_teds": 348,
+              "text_edit": 1786
+            },
+            "overall": 86.50990510082998,
+            "pages": 1800
+          },
+          "nl_pl": {
+            "means": {
+              "formula_cdm": 0.9822592592592593,
+              "table_teds": 0.9442281368490894,
+              "text_edit": 0.039137199947453176
+            },
+            "metric_pages": {
+              "formula_cdm": 27,
+              "table_teds": 38,
+              "text_edit": 180
+            },
+            "overall": 96.24500653869653,
+            "pages": 180
+          }
+        },
+        "two_stage": {
+          "full": {
+            "means": {
+              "formula_cdm": 0.6855954337899544,
+              "table_teds": 0.2807295961733441,
+              "text_edit": 0.34395773917499733
+            },
+            "metric_pages": {
+              "formula_cdm": 219,
+              "table_teds": 386,
+              "text_edit": 1966
+            },
+            "overall": 54.07890969294337,
+            "pages": 1980
+          },
+          "full_healthy": false,
+          "in_common_recipe": {
+            "means": {
+              "formula_cdm": 0.6940667534722222,
+              "table_teds": 0.2751558062493579,
+              "text_edit": 0.3460213259018099
+            },
+            "metric_pages": {
+              "formula_cdm": 192,
+              "table_teds": 348,
+              "text_edit": 1786
+            },
+            "overall": 54.10670779399234,
+            "pages": 1800
+          },
+          "nl_pl": {
+            "means": {
+              "formula_cdm": 0.6253549382716049,
+              "table_teds": 0.33177377758247983,
+              "text_edit": 0.3234823730967349
+            },
+            "metric_pages": {
+              "formula_cdm": 27,
+              "table_teds": 38,
+              "text_edit": 180
+            },
+            "overall": 54.45487809191166,
+            "pages": 180
+          }
+        }
+      }
+    },
+    "ruler_id": "b825b443500488cd1e1746bc9bad2e4d6e0d2e7302fd0d90db7939c47573880d",
+    "score_maps_sha256": {
+      "arm-a-v2/one_stage": "5052dca4397cedea5db6b85faf292b0cebb71ab3d40dded7512cad3e7f3a9201",
+      "arm-a-v2/two_stage": "6210872bdf112644e409bb2594e350fc331bfd72a872c5dc88bd9a7dc5aefaa2",
+      "arm-b-v2/one_stage": "bb2e3a816843969aa39a78fcb475f3af08cf28a313191c91de94bc03365c193c",
+      "arm-b-v2/two_stage": "135233c017e69a6500ff0a74ef40fa518db360751c50d67edc7605b9967c3400",
+      "arm-c-v2/one_stage": "4f1eba37d9e9b9f0bf322c93d9496562cdcc84d7c9a80ac53c62cce5a1982699",
+      "arm-c-v2/two_stage": "94db21703db916bbec57bc74339d1fa99f230367de3039c604bf80bfdb46bbff",
+      "original-v2/one_stage": "1fcb8e01aa5333ec00571376cc33889e0bcfa885309d333339bf18cf7a3ec7c2",
+      "original-v2/two_stage": "3affbef9ac8cdcc43b00ba260480ac72f77c0c2a1a27bbbbe280d66576b2f8b0"
+    },
+    "score_receipts": {
+      "arm-a-v2": "6337c3c391651083735624a6c44a485adf945350065e5af13eef0c1373d621ac",
+      "arm-b-v2": "a77907ee6030641cc3f9bb287cc416bb5c5aa09f9316918ebc644fb1626245bd",
+      "arm-c-v2": "b98ca3dcf343cebfe711a1364f3997bb63468957043ec1ce26f4d700b53cbf25",
+      "original-v2": "b60e255be1e62058f7ca858f29dfe37ca235a8b3b021bd61b1f73704921e8fb3"
+    },
+    "script_sha256": "05eb93f274a23365c8f1d2114532260b546c07fb6bce5b5517ca9adefcfc7502"
+  }
+}
